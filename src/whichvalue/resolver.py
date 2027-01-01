@@ -164,7 +164,9 @@ class Resolver:
                     continue
                 phrase = normalize(" ".join(parts))
                 entries = self.index.exact(phrase, kinds={"value"}).entries
-                if not entries and len(phrase) > 4 and phrase.endswith("s"):
+                # " s" is the rest of a possessive. Trimming it would skip the lone-word rule.
+                plural = phrase.endswith("s") and not phrase.endswith(" s")
+                if not entries and len(phrase) > 4 and plural:
                     entries = self.index.exact(phrase[:-1], kinds={"value"}).entries
                 if size == 1:
                     entries = self._cued(question, words[start], start == 0, entries)
