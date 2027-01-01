@@ -323,3 +323,18 @@ def test_a_429_with_malformed_violations_is_still_retried(violations) -> None:
     _, (reply,) = send(handler)
     assert reply.text
     assert len(calls) == 2
+
+
+def test_a_503_high_demand_is_retried_until_it_succeeds() -> None:
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) == 1:
+            error = {"status": "UNAVAILABLE", "message": "This model is experiencing high demand."}
+            return httpx.Response(503, json={"error": error})
+        return gemini_ok()
+
+    _, (reply,) = send(handler, backoff=0.0001)
+    assert reply.text
+    assert len(calls) == 2
