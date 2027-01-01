@@ -16,7 +16,7 @@ Numbers marked "measured" come from `/workspace/papers/bird-research/dev_2024062
 
 **Two facts MK must know before the full run**
 
-1. **The Gemini key cannot generate anything today.** Its prepaid credits are used up, and every call returns HTTP 402, even for free Gemma. Add credits, then run the pilot in section 5. It measures accuracy and rate limits and settles the model.
+1. **The model is not settled.** Gemma 4 31B now answers through the Gemini API, but the pilot in section 5 has no recorded result. It measures accuracy and rate limits and settles the model. Run it before the full run.
 2. **The lift with evidence may be close to zero.** In the 35-question Groq pilot with evidence, the block changed the number of correct answers by 0 for Qwen, 0 for gpt-oss-120b and +2 for gpt-oss-20b. That sample is too small to prove anything, but the headroom table below explains why a large gain is unlikely.
 
 ## 1. Dataset
@@ -216,7 +216,7 @@ The schema comes first so that a provider can cache it across questions on one d
 - Never put the Gemini key in the URL, where it can reach logs and error messages.
 - Both counts under "Output tokens billed" are in `usageMetadata`. A missing count is 0.
 - A 200 reply with no candidate or no text is a finished reply with no SQL. It scores 0, and the report counts these replies per arm.
-- The Gemini settings come from Google's documentation. The 402 came back before they could be tested, so the pilot must confirm that both models accept them.
+- `gemma-4-31b-it` accepts these Gemini settings. The first live replies, on 2027-01-01, all ended with `STOP` and held a query. `gemini-3.5-flash-lite` has not been tested, so the pilot must confirm that it accepts them too.
 
 **SQL extraction.** This code is the definition. It belongs in `bench/evaluate.py`.
 
@@ -259,7 +259,7 @@ So 443 of the 540 non-value questions cannot change at all. The report prints th
 
 ## 5. Model and cost
 
-**Status on 2027-01-01: no Gemini model has answered a question yet.** `GEMINI_API_KEY` is accepted for model details and `countTokens`, but every `generateContent` call returns HTTP 402, "Your prepayment credits are depleted". This holds for all four candidates, including free Gemma. So Gemini accuracy, output length, speed and rate limits are not measured. Token counts and prices are.
+**Status on 2027-01-01: Gemma 4 31B answers, and its accuracy is not measured.** The first key returned HTTP 402, "Your prepayment credits are depleted", for all four Gemini candidates. A second key works, and a smoke run without evidence has started. Its first replies all ended with `STOP`. Accuracy and rate limits are not measured yet, and no other Gemini model has answered a question. Token counts and prices are measured.
 
 | Model | Weights | Input | Output | Lowest thinking level | Role |
 |---|---|---|---|---|---|
@@ -296,9 +296,11 @@ Input tokens are from `countTokens` over every prompt. It returned the same tota
 
 | Run, three arms | Requests | Input tokens | Gemma 31B | Flash-Lite | 3.8 Flash | Qwen on Groq |
 |---|---|---|---|---|---|---|
-| **Without evidence (headline)** | 3,460 | 7,217,002 | **$0** | $2.64 | $12.25 | $6.63 |
+| **Without evidence (headline)** | 3,459 | 7,217,002 | **$0** | $2.64 | $12.25 | $6.63 |
 | With evidence | 3,460 | 7,318,259 | **$0** | $2.67 | $12.40 | $6.73 |
 | Smoke, 100 questions, two arms, without evidence | 171 | about 356,000 | $0 | $0.13 | $0.61 | $0.33 |
+
+The two request counts differ by one. Questions 863 and 875 have the same text, database and empty block, so they share a request without evidence. Their evidence differs. The token total without evidence still counts that prompt twice, an error below 0.1%.
 
 Output is an **assumption** for the Gemini models: 55 tokens per reply, the mean measured on Qwen with thinking off. At 300 tokens, a Flash-Lite run costs $4.76 without evidence and $4.79 with it. It reaches $10 only at about 900 tokens per reply. The Qwen figures use Groq's own token counts, and its smoke figure is with evidence.
 
@@ -405,11 +407,12 @@ uv run python -m whichvalue.bench --arms baseline,whichvalue,baseline_repeat --u
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--data` | `/workspace/papers/bird-research/dev_20240627` | Dataset folder. `WHICHVALUE_BIRD` overrides it. |
+| `--data` | `WHICHVALUE_BIRD` | Dataset folder. Without the flag or the variable, the runner exits with code 2. |
 | `--limit` | None | Stratified sample size |
 | `--arms` | `baseline,whichvalue` | Comma-separated arms |
 | `--use-evidence`, `--no-use-evidence` | Off | Evidence setting |
 | `--model` | `gemma-4-31b-it` | A row of the model table, which fixes its provider, prices and settings |
+| `--key-env` | `WHICHVALUE_GEMINI_KEY_ENV`, then `GEMINI_API_KEY` | Name of the variable that holds the Gemini key, in upper case. Not the key itself. Gemini models only. |
 | `--concurrency` | 8 | Requests in flight |
 | `--max-cost` | 10.0 | Dollar cap for the run |
 | `--out` | `bench_runs` | Output folder, already in `.gitignore` |
@@ -442,7 +445,9 @@ def stratified(items: list[tuple[int, str, bool]], n: int, seed: int = 20270101)
 
 **Use of the smoke test.** It checks the pipeline. Its interval is too wide to support a claim. Prompts and rules may change after it, and are frozen before the full run.
 
-**Resume.** The run folder is named after a hash of what defines the experiment: provider, model, decoding settings, evidence setting, `--limit`, dataset hash, prompt templates and index snapshots. `--arms`, `--concurrency` and `--max-cost` are not in the hash, so a run can gain an arm or a higher cap and keep its replies. Replies are appended to disk as they arrive. Running the same command again continues the run and never pays for the same request twice.
+**Resume.** The run folder is named after a hash of what defines the experiment: provider, model, decoding settings, evidence setting, `--limit`, dataset hash, prompt templates, index snapshots, and the rendered schemas and blocks. So a change to a resolver or block rule starts a new folder. `--arms`, `--concurrency`, `--max-cost` and the name of the key variable are not in the hash, so a run can gain an arm or a higher cap and keep its replies. Replies are appended to disk as they arrive. Running the same command again continues the run and never sends a request again once its reply is saved.
+
+After a stop at the cost cap, the same command stops at the cap again, because the cap covers all that the folder has cost. That includes replies of an arm that is no longer selected. Raise `--max-cost` to continue.
 
 **Errors and rate limits.** An API failure is never scored as a wrong answer. The report refuses to print a result until every question has a reply in every arm. "Stop" means save, print how to resume, and exit with code 3.
 
@@ -451,12 +456,14 @@ def stratified(items: list[tuple[int, str, bool]], n: int, seed: int = 20270101)
 | 402 | Stop at once. Gemini sends it with the status `RESOURCE_EXHAUSTED`, which elsewhere means a rate limit, so test the HTTP code first. |
 | 429 for a daily limit | Stop. On Gemini, a `quotaId` in the error details contains `PerDay`. On Groq, `retry-after` is above 120 seconds. |
 | Other 429 | Pause **all** requests for the stated delay, then go on. |
+| 200 with a body that is not JSON or is malformed | Count its worst-case cost and stop. It was answered, so it may be billed. |
 | 5xx or a network error | Retry that request, up to 8 tries, then stop. |
 | Any other 4xx | Stop. Sending it again cannot help. |
 
 - Read the delay from the `retry-after` header as a decimal number of seconds. Without it, read `retryDelay` in the Gemini error details, such as `"34s"`. Without either, back off from 2 seconds to 60, with jitter.
 - Minute-limit 429s do not use up the 8 tries, because a slow key is normal here. Stop if no request succeeds for 10 minutes.
 - Save the `quotaId` and `quotaValue` of each limit that was hit in `config.json`. They are the key's real limits.
+- A request that timed out after it was sent, or got a malformed 200, may be billed. Its worst-case cost goes into `timeouts.jsonl` and counts towards the cap.
 - The Gemini 402 was observed. Its 429 format comes from Google's documented error model and has not been seen on this key.
 
 **Secrets.** Read only the key of the selected provider from the environment, and use it only in the request header. Never fall back to another key, such as `GOOGLE_API_KEY`. Error messages can contain account details, so save only the HTTP code, the error status and the quota fields above.
@@ -465,10 +472,11 @@ def stratified(items: list[tuple[int, str, bool]], n: int, seed: int = 20270101)
 
 | File | Content |
 |---|---|
-| `config.json` | Provider, model, settings, prompts, dataset hash, index snapshots, package versions, git commit, prices and their date |
+| `config.json` | Provider, model, settings, prompts, dataset hash, index snapshots, package versions, git commit, whether the package had uncommitted changes (`git_dirty`), prices and their date |
 | `responses.jsonl` | One line per request: key, model, reply text, finish reason, token counts, latency |
+| `timeouts.jsonl` | One worst-case cost per request that may be billed but gave no usable reply. Absent when there are none. |
 | `results.jsonl` | One line per question and arm |
-| `report.json`, `report.md` | All tables in this spec |
+| `report.json`, `report.md` | All tables in this spec. `cost_dollars` covers the scored replies, and `unanswered_cost_dollars` is the sum of `timeouts.jsonl`. |
 
 Fields of `results.jsonl`: `question_id`, `db_id`, `difficulty`, `tag`, `is_value`, `is_hard`, `held_out`, `arm`, `request_key`, `block`, `sql`, `ex`, `outcome`, `error`, `exec_seconds`, `literal_checks`.
 
@@ -481,6 +489,6 @@ BIRD is CC BY-SA 4.0. These files hold question ids and never the question text 
 - **It does not compare with an agent that can query the database.** The council named that as the real competitor. Here, neither arm can run `SELECT DISTINCT`. Say so wherever the result is published.
 - **It has no typos to speak of.** BIRD questions mostly spell values correctly, so the fuzzy search is barely tested.
 - **It has no metrics and no business synonyms,** so column and metric resolution is not tested.
-- **BIRD's gold answers contain errors.** An audit cited in the council's research found errors in 52.8% of BIRD Mini-Dev. Errors add noise to both arms alike.
+- **BIRD's gold answers contain errors.** An [audit](https://arxiv.org/abs/2601.08778) found errors in 52.8% of BIRD Mini-Dev. Errors add noise to both arms alike.
 - **The headline is not a leaderboard number.** Published BIRD results use evidence. Only the second run can be set beside them.
 - **It covers one model.** A stronger or weaker model may gain more or less.
