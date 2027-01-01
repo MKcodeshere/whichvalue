@@ -62,7 +62,11 @@ class Fake:
         self.transport = httpx.MockTransport(self._handle)
 
     def _handle(self, request: httpx.Request) -> httpx.Response:
-        user = json.loads(request.content)["contents"][0]["parts"][0]["text"]
+        body = json.loads(request.content)
+        gemini = "contents" in body
+        user = (
+            body["contents"][0]["parts"][0]["text"] if gemini else body["messages"][1]["content"]
+        )
         self.users.append(user)
         response = self._respond(len(self.users), user)
         if response is not None:
@@ -183,7 +187,7 @@ def test_a_stop_exits_3_and_the_next_run_sends_the_rest(root: Path, response, ca
     fake = Fake(lambda number, user: response if number == 2 else None)
     assert bench(root, fake, "--concurrency", "1") == 3
     assert len(fake.users) == 2
-    assert "Continue with: uv run python -m whichvalue.bench --data" in capsys.readouterr().err
+    assert "Then continue with: uv run python -m whichvalue.bench --data" in capsys.readouterr().err
     assert not (run_dir(root) / "report.json").exists()
 
     again = Fake()
@@ -397,3 +401,37 @@ def test_other_data_is_refused_with_the_release_that_is_needed(root: Path, capsy
     error = capsys.readouterr().err
     assert "dev_20240627" in error
     assert "--allow-other-data" in error
+
+
+def _stop_message(root: Path, capsys, *flags: str, status: httpx.Response | None = None) -> str:
+    fake = Fake(lambda number, user: status)
+    assert bench(root, fake, "--concurrency", "1", *flags) == 3
+    return capsys.readouterr().err
+
+
+def test_a_cap_stop_says_to_raise_the_cap_before_the_command(root: Path, capsys) -> None:
+    error = _stop_message(root, capsys, "--model", "gemini-3.5-flash-lite", "--max-cost", "0.001")
+    assert error.index("raise --max-cost") < error.index("uv run python -m whichvalue.bench")
+    assert "unchanged, it stops at the cap again" in error
+    assert "--key-env" not in error
+
+
+@pytest.mark.parametrize(
+    "response, advice",
+    [
+        (httpx.Response(402, json={}), "add credits or use another key"),
+        (
+            httpx.Response(429, headers={"retry-after": "900"}, json={}),
+            "wait for the daily reset or use another key",
+        ),
+    ],
+)
+@pytest.mark.parametrize("model", ["gemma-4-31b-it", "qwen/qwen3.8-27b"])
+def test_a_provider_stop_says_what_to_change(
+    root: Path, monkeypatch, capsys, response, advice, model
+) -> None:
+    monkeypatch.setenv("GROQ_API_KEY", "fake-key-123")
+    error = _stop_message(root, capsys, "--model", model, status=response)
+    assert error.index(advice) < error.index("uv run python -m whichvalue.bench")
+    assert ("--key-env" in error) == model.startswith("gemma")
+    assert "--max-cost" not in error.split("Then continue with")[0]

@@ -77,8 +77,10 @@ def main(
         folder = run(settings, transport=transport)
     except Stop as stop:
         print(f"stopped: {stop}", file=sys.stderr)
+        if stop.advice:
+            print(stop.advice, file=sys.stderr)
         print(
-            "Replies are saved. Continue with: "
+            f"Replies are saved. {'Then continue' if stop.advice else 'Continue'} with: "
             f"uv run python -m whichvalue.bench {shlex.join(argv)}".rstrip(),
             file=sys.stderr,
         )

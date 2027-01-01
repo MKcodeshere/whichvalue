@@ -63,7 +63,11 @@ class Reply:
 
 
 class Stop(Exception):
-    """The run cannot go on now. The message is safe to print."""
+    """The run cannot go on now. The message and the advice are safe to print."""
+
+    def __init__(self, reason: str, advice: str = "") -> None:
+        super().__init__(reason)
+        self.advice = advice  # what to change before running again
 
 
 def _count(value: object) -> int:
@@ -225,6 +229,7 @@ class Client:
         self._settled = asyncio.Event()
         self._stopped = asyncio.Event()
         self._reason = ""
+        self._advice = ""
         self._resume_at = 0.0
         self._last_success = time.monotonic()
         self._http = httpx.AsyncClient(
@@ -280,6 +285,8 @@ class Client:
                 if response is not None:
                     status, delay, _ = _error_fields(response)
                     problem = f"HTTP {response.status_code} {status}".strip()
+                    if response.status_code == 402:
+                        self._stop(problem, f"add credits or {self._other_key()}")
                     if response.status_code < 500:
                         self._stop(problem)
                     if delay is not None and delay > STALL_SECONDS:
@@ -299,7 +306,7 @@ class Client:
         """Wait out any pause, then set the worst-case cost aside."""
         while True:
             if self._stopped.is_set():
-                raise Stop(self._reason)
+                raise Stop(self._reason, self._advice)
             pause = self._resume_at - time.monotonic()
             if pause > 0:
                 await self._sleep(pause)
@@ -309,7 +316,11 @@ class Client:
                 self._reserved[ticket] = worst
                 return ticket
             if not self._reserved:
-                self._stop(f"the cost cap of ${self._max_cost:g} is reached")
+                self._stop(
+                    f"the cost cap of ${self._max_cost:g} is reached",
+                    "raise --max-cost in the command below first: "
+                    "unchanged, it stops at the cap again",
+                )
             self._settled.clear()
             await self._settled.wait()
 
@@ -320,7 +331,10 @@ class Client:
         daily = any("PerDay" in quota for quota in quotas)
         longest = GROQ_DAILY_SECONDS if self.model.provider == "groq" else STALL_SECONDS
         if daily or (delay is not None and delay > longest):
-            self._stop(f"HTTP 429 {status}: daily limit")
+            self._stop(
+                f"HTTP 429 {status}: daily limit",
+                f"wait for the daily reset or {self._other_key()}",
+            )
         if time.monotonic() - self._last_success > STALL_SECONDS:
             self._stop(f"HTTP 429 {status}: no request succeeded for {STALL_SECONDS:g} seconds")
         self._resume_at = max(self._resume_at, time.monotonic() + self._wait_for(delay, limited))
@@ -338,8 +352,12 @@ class Client:
         except TimeoutError:
             pass
 
-    def _stop(self, reason: str) -> None:
+    def _other_key(self) -> str:
+        flag = " (--key-env NAME)" if self.model.provider == "gemini" else ""
+        return f"use another key{flag}"
+
+    def _stop(self, reason: str, advice: str = "") -> None:
         if not self._stopped.is_set():
-            self._reason = reason
+            self._reason, self._advice = reason, advice
             self._stopped.set()
-        raise Stop(self._reason)
+        raise Stop(self._reason, self._advice)
