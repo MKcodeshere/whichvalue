@@ -264,3 +264,62 @@ def test_a_timeout_after_sending_costs_the_worst_case(error, billed) -> None:
     assert reply.text
     assert saved == ([pytest.approx(worst)] if billed else [])
     assert client.spent == pytest.approx(FLASH.cost(0, 1) + sum(saved))
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(503, headers={"retry-after": "601"}, json={}),
+        httpx.Response(500, json={"error": {"details": [{"retryDelay": "3600s"}]}}),
+    ],
+)
+def test_a_long_5xx_delay_stops_at_once(response) -> None:
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return response
+
+    _, (result,) = send(handler)
+    assert len(calls) == 1
+    assert isinstance(result, Stop)
+    assert "600 seconds" in str(result)
+
+
+def test_a_null_token_count_is_zero() -> None:
+    client, (reply,) = send(
+        lambda request: gemini_ok(promptTokenCount=None, thoughtsTokenCount=None), FLASH
+    )
+    assert (reply.input_tokens, reply.output_tokens, client.spent) == (0, 0, 0)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        [],
+        {"candidates": ["text"]},
+        {"candidates": [{"content": {"parts": [{"text": 5}]}}]},
+        {"usageMetadata": {"promptTokenCount": "many"}},
+    ],
+)
+def test_a_malformed_reply_stops_cleanly(body) -> None:
+    client, (result,) = send(lambda request: httpx.Response(200, json=body), FLASH)
+    assert isinstance(result, Stop)
+    assert "malformed" in str(result)
+    assert client.spent == pytest.approx(FLASH.cost(300 / 3, OUTPUT_LIMIT))
+
+
+@pytest.mark.parametrize("violations", [["text"], 5, [None, {"quotaId": "PerMinute"}]])
+def test_a_429_with_malformed_violations_is_still_retried(violations) -> None:
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) == 1:
+            error = {"details": [{"violations": violations}]}
+            return httpx.Response(429, headers={"retry-after": "0"}, json={"error": error})
+        return gemini_ok()
+
+    _, (reply,) = send(handler)
+    assert reply.text
+    assert len(calls) == 2
