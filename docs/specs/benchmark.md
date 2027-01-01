@@ -16,7 +16,7 @@ Numbers marked "measured" come from `/workspace/papers/bird-research/dev_2024062
 
 **Two facts MK must know before the full run**
 
-1. **The model is not settled.** Gemma 4 31B now answers through the Gemini API, but the pilot in section 5 has no recorded result. It measures accuracy and rate limits and settles the model. Run it before the full run.
+1. **The model is not settled.** Gemma 4 31B and Flash-Lite now answer through the Gemini API, but the pilot in section 5 has no recorded result. It measures accuracy and rate limits and settles the model. Run it before the full run.
 2. **The lift with evidence may be close to zero.** In the 35-question Groq pilot with evidence, the block changed the number of correct answers by 0 for Qwen, 0 for gpt-oss-120b and +2 for gpt-oss-20b. That sample is too small to prove anything, but the headroom table below explains why a large gain is unlikely.
 
 ## 1. Dataset
@@ -216,7 +216,7 @@ The schema comes first so that a provider can cache it across questions on one d
 - Never put the Gemini key in the URL, where it can reach logs and error messages.
 - Both counts under "Output tokens billed" are in `usageMetadata`. A missing count is 0.
 - A 200 reply with no candidate or no text is a finished reply with no SQL. It scores 0, and the report counts these replies per arm.
-- `gemma-4-31b-it` accepts these Gemini settings. The first live replies, on 2027-01-01, all ended with `STOP` and held a query. `gemini-3.5-flash-lite` has not been tested, so the pilot must confirm that it accepts them too.
+- `gemma-4-31b-it` and `gemini-3.5-flash-lite` both accept these Gemini settings. Their first live replies, 38 and 67 on 2027-01-01, all ended with `STOP` and held a SQL code block.
 
 **SQL extraction.** This code is the definition. It belongs in `bench/evaluate.py`.
 
@@ -259,7 +259,7 @@ So 443 of the 540 non-value questions cannot change at all. The report prints th
 
 ## 5. Model and cost
 
-**Status on 2027-01-01: Gemma 4 31B answers, and its accuracy is not measured.** The first key returned HTTP 402, "Your prepayment credits are depleted", for all four Gemini candidates. A second key works, and a smoke run without evidence has started. Its first replies all ended with `STOP`. Accuracy and rate limits are not measured yet, and no other Gemini model has answered a question. Token counts and prices are measured.
+**Status on 2027-01-01: Gemma 4 31B and Flash-Lite answer, and their accuracy is not measured.** The first key returned HTTP 402, "Your prepayment credits are depleted", for all four Gemini candidates. A second key works, and smoke runs without evidence have started on both models. Accuracy and rate limits are not measured yet. The other two candidates have not answered a question. Token counts and prices are measured.
 
 | Model | Weights | Input | Output | Lowest thinking level | Role |
 |---|---|---|---|---|---|

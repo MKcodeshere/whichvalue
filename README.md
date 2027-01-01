@@ -67,8 +67,8 @@ uv run python -m whichvalue.bench --arms baseline,whichvalue,baseline_repeat --u
 ```
 
 The default model is `gemma-4-31b-it` on the Gemini API, which reads `GEMINI_API_KEY`. This choice
-is provisional. The API accepts the request settings, but the pilot that compares the model's
-accuracy with `gemini-3.5-flash-lite`, the fallback, has no recorded result yet.
+is provisional. The fallback is `gemini-3.5-flash-lite`. Both models answer with the request settings
+we send, but the pilot that compares their accuracy has no recorded result yet.
 `--model qwen/qwen3.8-27b` uses Groq and reads `GROQ_API_KEY`. `--help` lists every flag.
 
 To keep the Gemini key in another variable, name that variable. Give the name, not the key, and
