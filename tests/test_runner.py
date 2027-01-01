@@ -260,3 +260,78 @@ def test_a_wal_database_gets_no_side_files(root: Path) -> None:
     connection.close()
     assert bench(root, Fake()) == 0
     assert [p.name for p in database.parent.iterdir()] == ["shop.sqlite"]
+
+
+def test_a_resumed_run_counts_the_cost_of_a_timeout(root: Path) -> None:
+    def time_out(number: int, user: str) -> None:
+        raise httpx.ReadTimeout("timed out")
+
+    flags = ["--model", "gemini-3.5-flash-lite", "--concurrency", "1", "--max-cost", "0.006"]
+    first = Fake(time_out)
+    assert bench(root, first, *flags) == 3
+    assert len(first.users) == 1
+
+    again = Fake()
+    assert bench(root, again, *flags) == 3
+    assert again.users == []
+
+
+@pytest.mark.parametrize("how", ["flag", "variable"])
+def test_the_key_variable_can_be_named(root: Path, monkeypatch, how, capsys) -> None:
+    monkeypatch.setenv("MY_GEMINI_KEY", "second-key-456")
+    sent = []
+
+    def record(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers["x-goog-api-key"])
+        return httpx.Response(200, json={})
+
+    flags = []
+    if how == "flag":
+        monkeypatch.setenv("WHICHVALUE_GEMINI_KEY_ENV", "UNSET_KEY")  # the flag wins
+        flags = ["--key-env", "MY_GEMINI_KEY"]
+    else:
+        monkeypatch.setenv("WHICHVALUE_GEMINI_KEY_ENV", "MY_GEMINI_KEY")
+    fake = Fake()
+    fake.transport = httpx.MockTransport(record)
+    assert bench(root, fake, *flags) == 0
+
+    assert set(sent) == {"second-key-456"}
+    output = capsys.readouterr()
+    written = b"".join(p.read_bytes() for p in (root.parent / "out").rglob("*") if p.is_file())
+    assert "second-key-456" not in output.out + output.err
+    assert b"second-key-456" not in written
+
+
+def test_switching_keys_continues_the_same_run(root: Path, monkeypatch) -> None:
+    refused = httpx.Response(402, json={})
+    assert bench(root, Fake(lambda n, user: refused if n == 2 else None), "--concurrency", "1") == 3
+    folder = run_dir(root)
+
+    monkeypatch.setenv("MY_GEMINI_KEY", "second-key-456")
+    again = Fake()
+    assert bench(root, again, "--key-env", "MY_GEMINI_KEY") == 0
+    assert len(again.users) == 2
+    assert run_dir(root) == folder
+
+
+def test_a_missing_named_key_is_not_replaced(root: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("GOOGLE_API_KEY", "other-key")
+    fake = Fake()  # GEMINI_API_KEY is set by the autouse fixture
+    assert bench(root, fake, "--key-env", "MY_GEMINI_KEY") == 2
+    assert fake.users == []
+    assert "set MY_GEMINI_KEY to call" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["AIzaSyFakeKey123", "A KEY", ""])
+def test_a_key_in_place_of_a_name_is_not_printed(root: Path, name, capsys) -> None:
+    assert bench(root, Fake(), "--key-env", name) == 2
+    output = capsys.readouterr()
+    assert "upper case" in output.err
+    if name:
+        assert name not in output.out + output.err
+
+
+def test_an_unusable_key_is_not_quoted(root: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key-123\n")
+    assert bench(root, Fake()) == 2
+    assert "fake-key" not in capsys.readouterr().err

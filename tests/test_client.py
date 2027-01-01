@@ -239,3 +239,102 @@ def test_reservations_are_replaced_by_the_real_cost() -> None:
     )
     assert not any(isinstance(result, Exception) for result in results)
     assert client.spent == pytest.approx(20 * FLASH.cost(0, 1))
+
+
+@pytest.mark.parametrize(
+    "error, billed",
+    [
+        (httpx.ReadTimeout, True),
+        (httpx.WriteTimeout, True),
+        (httpx.ConnectTimeout, False),
+        (httpx.PoolTimeout, False),
+    ],
+)
+def test_a_timeout_after_sending_costs_the_worst_case(error, billed) -> None:
+    calls, saved = [], []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) == 1:
+            raise error("timed out", request=request)
+        return gemini_ok(candidatesTokenCount=1)
+
+    client, (reply,) = send(handler, FLASH, backoff=0.0001, on_unanswered=saved.append)
+    worst = FLASH.cost(300 / 3, OUTPUT_LIMIT)
+    assert reply.text
+    assert saved == ([pytest.approx(worst)] if billed else [])
+    assert client.spent == pytest.approx(FLASH.cost(0, 1) + sum(saved))
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(503, headers={"retry-after": "601"}, json={}),
+        httpx.Response(500, json={"error": {"details": [{"retryDelay": "3600s"}]}}),
+    ],
+)
+def test_a_long_5xx_delay_stops_at_once(response) -> None:
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return response
+
+    _, (result,) = send(handler)
+    assert len(calls) == 1
+    assert isinstance(result, Stop)
+    assert "600 seconds" in str(result)
+
+
+def test_a_null_token_count_is_zero() -> None:
+    client, (reply,) = send(
+        lambda request: gemini_ok(promptTokenCount=None, thoughtsTokenCount=None), FLASH
+    )
+    assert (reply.input_tokens, reply.output_tokens, client.spent) == (0, 0, 0)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        [],
+        {"candidates": ["text"]},
+        {"candidates": [{"content": {"parts": [{"text": 5}]}}]},
+        {"usageMetadata": {"promptTokenCount": "many"}},
+    ],
+)
+def test_a_malformed_reply_stops_cleanly(body) -> None:
+    client, (result,) = send(lambda request: httpx.Response(200, json=body), FLASH)
+    assert isinstance(result, Stop)
+    assert "malformed" in str(result)
+    assert client.spent == pytest.approx(FLASH.cost(300 / 3, OUTPUT_LIMIT))
+
+
+@pytest.mark.parametrize("violations", [["text"], 5, [None, {"quotaId": "PerMinute"}]])
+def test_a_429_with_malformed_violations_is_still_retried(violations) -> None:
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) == 1:
+            error = {"details": [{"violations": violations}]}
+            return httpx.Response(429, headers={"retry-after": "0"}, json={"error": error})
+        return gemini_ok()
+
+    _, (reply,) = send(handler)
+    assert reply.text
+    assert len(calls) == 2
+
+
+def test_a_503_high_demand_is_retried_until_it_succeeds() -> None:
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) == 1:
+            error = {"status": "UNAVAILABLE", "message": "This model is experiencing high demand."}
+            return httpx.Response(503, json={"error": error})
+        return gemini_ok()
+
+    _, (reply,) = send(handler, backoff=0.0001)
+    assert reply.text
+    assert len(calls) == 2

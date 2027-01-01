@@ -209,11 +209,14 @@ def _labels(text: str, values: list[str]) -> Iterator[tuple[str, str]]:
     for value in values:
         if value not in text:
             continue
+        blank = r"[^\S\r\n]"  # any space but a line break, such as a no-break space
+        verb = r"(?:means|refers to|stands for)\b"
         pattern = (
-            r"(?:^|[•,;])[ \t]*(?:[-*•][ \t]+)?"
-            rf"[\"']?(?P<value>{re.escape(value)})[\"']?[ \t]*"
-            r"(?::|：|=|-->|means\b|refers to\b|stands for\b)"
-            r"(?=(?P<label>[^\r\n,;.(]*))"  # lookahead: the label may hold the next pair
+            rf"(?:^|[•·,;]){blank}*(?:[-*•·]{blank}+)?"
+            rf"[\"']?(?P<value>{re.escape(value)})[\"']?{blank}*"
+            rf"(?:(?::|：|=|-->)(?:{blank}*{verb})?|{verb})"
+            # A lookahead, since the label may hold the next pair. A spaced dash ends it.
+            rf"(?=(?P<label>(?:(?!{blank}+[–—-]{blank})[^\r\n,;.(])*))"
         )
         for match in re.finditer(pattern, text, re.M):
             start, end = match.span("value")

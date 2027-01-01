@@ -113,3 +113,14 @@ def test_control_characters_and_cp1252(tmp_path):
         ("t", "kind"): ("café", "\u201cx\u201d"),
         ("u", "a"): ("• b", "'c'"),
     }
+
+
+def test_aliases_behind_middle_dots_and_dashes(bird_dir):
+    aliases = dictionary_aliases(bird_dir, "california_schools")
+    virtual = {a.target.value for a in aliases if a.target.column.column == "Virtual"}
+    assert virtual == {"F", "N", "P"}
+
+
+def test_a_verb_after_a_colon_is_not_part_of_the_label(bird_dir):
+    aliases = dictionary_aliases(bird_dir, "financial")
+    assert ("household", "SIPO") in [(a.phrase, a.target.value) for a in aliases]

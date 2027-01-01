@@ -66,6 +66,23 @@ class Stop(Exception):
     """The run cannot go on now. The message is safe to print."""
 
 
+def _count(value: object) -> int:
+    """A token count. A missing or null count is 0."""
+    if value is None:
+        return 0
+    if not isinstance(value, int):
+        raise TypeError("a token count is not a number")
+    return value
+
+
+def _text(value: object) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise TypeError("the reply text is not a string")
+    return value
+
+
 def _gemini_body(model: Model, system: str, user: str) -> dict:
     return {
         "systemInstruction": {"parts": [{"text": system}]},
@@ -84,10 +101,10 @@ def _gemini_reply(data: dict, latency: float) -> Reply:
     parts = (candidate.get("content") or {}).get("parts") or []
     usage = data.get("usageMetadata") or {}
     return Reply(
-        "".join(part.get("text", "") for part in parts if not part.get("thought")),
+        "".join(_text(part.get("text")) for part in parts if not part.get("thought")),
         candidate.get("finishReason") or "",
-        usage.get("promptTokenCount", 0),
-        usage.get("candidatesTokenCount", 0) + usage.get("thoughtsTokenCount", 0),
+        _count(usage.get("promptTokenCount")),
+        _count(usage.get("candidatesTokenCount")) + _count(usage.get("thoughtsTokenCount")),
         latency,
     )
 
@@ -107,10 +124,10 @@ def _groq_reply(data: dict, latency: float) -> Reply:
     choice = (data.get("choices") or [{}])[0]
     usage = data.get("usage") or {}
     return Reply(
-        (choice.get("message") or {}).get("content") or "",
+        _text((choice.get("message") or {}).get("content")),
         choice.get("finish_reason") or "",
-        usage.get("prompt_tokens", 0),
-        usage.get("completion_tokens", 0),
+        _count(usage.get("prompt_tokens")),
+        _count(usage.get("completion_tokens")),
         latency,
     )
 
@@ -161,8 +178,9 @@ def _error_fields(response: httpx.Response) -> tuple[str, float | None, dict[str
     quotas = {
         _safe(v["quotaId"]): _safe(v.get("quotaValue", ""))
         for d in details
-        for v in d.get("violations") or []
-        if _safe(v.get("quotaId", ""))
+        if isinstance(d.get("violations"), list)
+        for v in d["violations"]
+        if isinstance(v, dict) and _safe(v.get("quotaId", ""))
     }
     stated = [response.headers.get("retry-after")]
     stated += [str(d["retryDelay"]).removesuffix("s") for d in details if "retryDelay" in d]
@@ -177,8 +195,10 @@ def _error_fields(response: httpx.Response) -> tuple[str, float | None, dict[str
 class Client:
     """Sends request bodies of one model, at most `concurrency` at a time.
 
-    `spent` is what the run folder has already cost. `limits` collects the quota ids that
-    were hit. After the first `Stop`, no further request is sent.
+    `spent` is what the run folder has already cost. A request that may be billed without a
+    reply adds its worst case, which `on_unanswered` receives so that it can be saved.
+    `limits` collects the quota ids that were hit. After the first `Stop`, no further
+    request is sent.
     """
 
     def __init__(
@@ -191,6 +211,7 @@ class Client:
         spent: float = 0.0,
         transport: httpx.AsyncBaseTransport | None = None,
         backoff: float = BACKOFF_SECONDS,
+        on_unanswered: Callable[[float], None] = lambda cost: None,
     ) -> None:
         self.model = model
         self.spent = spent
@@ -198,6 +219,7 @@ class Client:
         self._adapter = ADAPTERS[model.provider]
         self._max_cost = max_cost
         self._backoff = backoff
+        self._on_unanswered = on_unanswered
         self._reserved: dict[object, float] = {}
         self._slots = asyncio.Semaphore(concurrency)
         self._settled = asyncio.Event()
@@ -231,7 +253,12 @@ class Client:
                         )
                         latency = time.monotonic() - started
                         if response.status_code == 200:
-                            reply = self._adapter.reply(response.json(), latency)
+                            data = response.json()
+                            try:
+                                reply = self._adapter.reply(data, latency)
+                            except (TypeError, AttributeError, KeyError, IndexError):
+                                self._charge(worst)  # answered, so it may be billed
+                                self._stop("HTTP 200 with a malformed reply")
                             self.spent += self.model.cost(
                                 reply.input_tokens, reply.output_tokens
                             )
@@ -239,6 +266,9 @@ class Client:
                             return reply
                     except (httpx.RequestError, ValueError) as exc:  # ValueError: not JSON
                         response, problem = None, type(exc).__name__
+                        # The request left before the timeout, so the provider may bill it.
+                        if isinstance(exc, (httpx.ReadTimeout, httpx.WriteTimeout)):
+                            self._charge(worst)
                 finally:
                     del self._reserved[ticket]
                     self._settled.set()
@@ -252,12 +282,18 @@ class Client:
                     problem = f"HTTP {response.status_code} {status}".strip()
                     if response.status_code < 500:
                         self._stop(problem)
+                    if delay is not None and delay > STALL_SECONDS:
+                        self._stop(f"{problem}: retry after more than {STALL_SECONDS:g} seconds")
                 else:
                     delay = None
                 failures += 1
                 if failures >= MAX_TRIES:
                     self._stop(f"{problem} after {MAX_TRIES} tries")
                 await self._sleep(self._wait_for(delay, failures - 1))
+
+    def _charge(self, worst: float) -> None:
+        self.spent += worst
+        self._on_unanswered(worst)
 
     async def _reserve(self, worst: float) -> object:
         """Wait out any pause, then set the worst-case cost aside."""

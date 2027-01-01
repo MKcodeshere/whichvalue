@@ -233,3 +233,15 @@ def test_link_limits(tmp_path):
     [link] = Resolver(index).link("orders by Acme")
     assert len(link.columns) == 6
     assert Resolver(index).link("orders by Acme", limit=0) == ()
+
+
+def test_a_possessive_does_not_skip_the_lone_word_rule(tmp_path):
+    names = ", ".join(f"('user{i}')" for i in range(101))
+    index = index_of(
+        tmp_path,
+        "CREATE TABLE users (name TEXT);"
+        f"INSERT INTO users VALUES ('Administrator'), {names};",
+    )
+    assert Resolver(index).link("Show the administrator's posts") == ()
+    assert Resolver(index).link("List the administrators") == ()
+    assert Resolver(index).link("Show posts by Administrator's account") != ()

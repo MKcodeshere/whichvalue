@@ -5,8 +5,6 @@ from functools import cache
 from pathlib import Path
 
 import pytest
-import sqlglot
-from sqlglot import exp
 
 from whichvalue.bench.__main__ import main
 from whichvalue.bench.client import Reply
@@ -43,18 +41,22 @@ def test_link_recall_and_block_length(bird: Prepared) -> None:
     grounded = found = lines = 0
     for item in bird.items:
         resolver = bird.resolvers[item.question.db_id]
-        tree = sqlglot.parse_one(item.question.gold_sql, read="sqlite")
-        literals = {lit.this for lit in tree.find_all(exp.Literal) if lit.is_string}
-        stored = {
-            value
-            for value in literals
-            if any(resolver.index.contains(p.ref, value) is True for p in resolver.index.profiles)
+        # A gold literal counts only with the column that stores it.
+        gold = {
+            (check.column, check.value)
+            for check in check_literals(item.question.gold_sql, resolver)
+            if check.verdict == "ok"
         }
-        grounded += len(stored)
-        found += len(stored & {link.value for link in resolver.link(item.question.question)})
+        links = resolver.link(item.question.question)
+        grounded += len(gold)
+        found += len(gold & {(column, link.value) for link in links for column in link.columns})
         lines += len(item.block.splitlines()[1:])  # without the header
-    assert found / grounded >= 0.77
+    assert found / grounded >= 0.77, f"recall {found} of {grounded}"
     assert lines / len(bird.items) <= 1.1
+
+
+def test_questions_with_a_block(bird: Prepared) -> None:
+    assert abs(sum(bool(i.block) for i in bird.items) - 963) <= 3
 
 
 def test_most_non_value_blocks_are_empty(bird: Prepared) -> None:
