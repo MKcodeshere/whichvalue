@@ -239,3 +239,28 @@ def test_reservations_are_replaced_by_the_real_cost() -> None:
     )
     assert not any(isinstance(result, Exception) for result in results)
     assert client.spent == pytest.approx(20 * FLASH.cost(0, 1))
+
+
+@pytest.mark.parametrize(
+    "error, billed",
+    [
+        (httpx.ReadTimeout, True),
+        (httpx.WriteTimeout, True),
+        (httpx.ConnectTimeout, False),
+        (httpx.PoolTimeout, False),
+    ],
+)
+def test_a_timeout_after_sending_costs_the_worst_case(error, billed) -> None:
+    calls, saved = [], []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) == 1:
+            raise error("timed out", request=request)
+        return gemini_ok(candidatesTokenCount=1)
+
+    client, (reply,) = send(handler, FLASH, backoff=0.0001, on_unanswered=saved.append)
+    worst = FLASH.cost(300 / 3, OUTPUT_LIMIT)
+    assert reply.text
+    assert saved == ([pytest.approx(worst)] if billed else [])
+    assert client.spent == pytest.approx(FLASH.cost(0, 1) + sum(saved))

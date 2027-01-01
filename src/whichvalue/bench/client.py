@@ -177,8 +177,10 @@ def _error_fields(response: httpx.Response) -> tuple[str, float | None, dict[str
 class Client:
     """Sends request bodies of one model, at most `concurrency` at a time.
 
-    `spent` is what the run folder has already cost. `limits` collects the quota ids that
-    were hit. After the first `Stop`, no further request is sent.
+    `spent` is what the run folder has already cost. A request that may be billed without a
+    reply adds its worst case, which `on_unanswered` receives so that it can be saved.
+    `limits` collects the quota ids that were hit. After the first `Stop`, no further
+    request is sent.
     """
 
     def __init__(
@@ -191,6 +193,7 @@ class Client:
         spent: float = 0.0,
         transport: httpx.AsyncBaseTransport | None = None,
         backoff: float = BACKOFF_SECONDS,
+        on_unanswered: Callable[[float], None] = lambda cost: None,
     ) -> None:
         self.model = model
         self.spent = spent
@@ -198,6 +201,7 @@ class Client:
         self._adapter = ADAPTERS[model.provider]
         self._max_cost = max_cost
         self._backoff = backoff
+        self._on_unanswered = on_unanswered
         self._reserved: dict[object, float] = {}
         self._slots = asyncio.Semaphore(concurrency)
         self._settled = asyncio.Event()
@@ -239,6 +243,9 @@ class Client:
                             return reply
                     except (httpx.RequestError, ValueError) as exc:  # ValueError: not JSON
                         response, problem = None, type(exc).__name__
+                        # The request left before the timeout, so the provider may bill it.
+                        if isinstance(exc, (httpx.ReadTimeout, httpx.WriteTimeout)):
+                            self._charge(worst)
                 finally:
                     del self._reserved[ticket]
                     self._settled.set()
@@ -258,6 +265,10 @@ class Client:
                 if failures >= MAX_TRIES:
                     self._stop(f"{problem} after {MAX_TRIES} tries")
                 await self._sleep(self._wait_for(delay, failures - 1))
+
+    def _charge(self, worst: float) -> None:
+        self.spent += worst
+        self._on_unanswered(worst)
 
     async def _reserve(self, worst: float) -> object:
         """Wait out any pause, then set the worst-case cost aside."""

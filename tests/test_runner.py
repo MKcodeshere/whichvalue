@@ -260,3 +260,17 @@ def test_a_wal_database_gets_no_side_files(root: Path) -> None:
     connection.close()
     assert bench(root, Fake()) == 0
     assert [p.name for p in database.parent.iterdir()] == ["shop.sqlite"]
+
+
+def test_a_resumed_run_counts_the_cost_of_a_timeout(root: Path) -> None:
+    def time_out(number: int, user: str) -> None:
+        raise httpx.ReadTimeout("timed out")
+
+    flags = ["--model", "gemini-3.5-flash-lite", "--concurrency", "1", "--max-cost", "0.006"]
+    first = Fake(time_out)
+    assert bench(root, first, *flags) == 3
+    assert len(first.users) == 1
+
+    again = Fake()
+    assert bench(root, again, *flags) == 3
+    assert again.users == []

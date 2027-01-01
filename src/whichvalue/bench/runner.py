@@ -241,17 +241,20 @@ def run_folder(settings: Settings, prepared: Prepared) -> Path:
     return settings.out / f"{model.name.replace('/', '_')}-{digest}"
 
 
-def load_replies(path: Path) -> dict[str, Reply]:
-    """Read responses.jsonl, and cut off a last line that a kill left half written."""
+def _read_rows(path: Path) -> list[dict]:
+    """Read a JSON lines file, and cut off a last line that a kill left half written."""
     if not path.is_file():
-        return {}
+        return []
     data = path.read_bytes()
     complete = data.rfind(b"\n") + 1
     if complete < len(data):
         os.truncate(path, complete)
+    return [json.loads(line) for line in data[:complete].splitlines()]
+
+
+def load_replies(path: Path) -> dict[str, Reply]:
     replies = {}
-    for line in data[:complete].splitlines():
-        row = json.loads(line)
+    for row in _read_rows(path):
         key, _ = row.pop("key"), row.pop("model")
         replies[key] = Reply(**row)
     return replies
@@ -575,6 +578,13 @@ def run(
         key = os.environ.get(key_env)
         if not key:
             raise ValueError(f"set {key_env} to call {model.name}")
+        unanswered = folder / "timeouts.jsonl"
+        earlier = sum(row["cost"] for row in _read_rows(unanswered))
+
+        def save_unanswered(cost: float) -> None:
+            with unanswered.open("a", encoding="utf-8") as file:
+                file.write(json.dumps({"cost": cost}) + "\n")
+
         # An older report does not cover the requests that are about to be sent.
         for name in ("results.jsonl", "report.json", "report.md"):
             (folder / name).unlink(missing_ok=True)
@@ -583,7 +593,8 @@ def run(
             key,
             concurrency=settings.concurrency,
             max_cost=settings.max_cost,
-            spent=_cost(model, list(replies.values())),
+            spent=_cost(model, list(replies.values())) + earlier,
+            on_unanswered=save_unanswered,
             transport=transport,
             **({} if backoff is None else {"backoff": backoff}),
         )
