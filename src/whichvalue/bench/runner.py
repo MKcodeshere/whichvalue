@@ -453,6 +453,7 @@ def build_report(
                         "split": split,
                         "group": name,
                         **asdict(compare(a, b)),
+                        "changed": len(changed & set(ids)),
                         "win_ids": [i for i, x, y in zip(ids, a, b, strict=True) if y > x],
                         "loss_ids": [i for i, x, y in zip(ids, a, b, strict=True) if x > y],
                     }
@@ -540,9 +541,9 @@ def render_markdown(report: dict) -> str:
     sections: dict[tuple[str, str], list[list[object]]] = {}
     for c in report["comparisons"]:
         name = c["group"]
-        if name.endswith("non-value"):
+        if name == "non-value":
             # Identical prompts dilute this group, so say how many could change at all.
-            name += f" ({differ['non-value']['changed']} of {differ['non-value']['of']} changed)"
+            name += f" ({c['changed']} of {c['n']} changed)"
         sections.setdefault((c["arm"], c["split"]), []).append(
             [
                 name,

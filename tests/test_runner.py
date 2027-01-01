@@ -6,7 +6,18 @@ import httpx
 import pytest
 
 from whichvalue.bench.__main__ import main
-from whichvalue.bench.runner import Settings, plan, prepare, score
+from whichvalue.bench.client import Reply
+from whichvalue.bench.dataset import Question, question_tag
+from whichvalue.bench.runner import (
+    Item,
+    Prepared,
+    Settings,
+    build_report,
+    plan,
+    prepare,
+    render_markdown,
+    score,
+)
 
 WITH_BLOCK = "Which plan is called Basic?"
 WITHOUT_BLOCK = "How many vendors are there?"
@@ -335,3 +346,39 @@ def test_an_unusable_key_is_not_quoted(root: Path, monkeypatch, capsys) -> None:
     monkeypatch.setenv("GEMINI_API_KEY", "fake-key-123\n")
     assert bench(root, Fake()) == 2
     assert "fake-key" not in capsys.readouterr().err
+
+
+def test_the_non_value_row_says_how_many_of_its_own_prompts_changed(tmp_path: Path) -> None:
+    def item(qid: int, sql: str, block: str, held_out: bool) -> Item:
+        question = Question(qid, "shop", "q", "", sql, "simple", question_tag(sql))
+        return Item(question, block, False, held_out)
+
+    value = "SELECT 1 FROM plans WHERE name = 'Basic'"
+    other = "SELECT COUNT(*) FROM vendors"
+    items = [
+        item(1, value, "block", True),
+        item(2, other, "block", False),
+        item(3, other, "block", True),
+        item(4, other, "", True),
+    ]
+    settings = Settings(data=tmp_path)
+    rows_ = [
+        {
+            "question_id": i.question.question_id,
+            "arm": arm,
+            "ex": 1,
+            "outcome": "ok",
+            "request_key": "k",
+        }
+        for i in items
+        for arm in settings.arms
+    ]
+    prepared = Prepared(items, {}, {}, {}, "hash")
+    report = build_report(settings, prepared, rows_, {"k": Reply("x", "STOP", 0, 0, 0.0)})
+    markdown = render_markdown(report)
+
+    overall, held_out = markdown.split("## whichvalue against baseline, held out")
+    assert "| non-value (2 of 3 changed) | 3 |" in overall
+    assert "| non-value (1 of 2 changed) | 2 |" in held_out
+    assert "| changed prompt: non-value | 2 |" in overall
+    assert "| changed prompt: non-value | 1 |" in held_out
