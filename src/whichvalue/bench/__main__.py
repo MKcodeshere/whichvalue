@@ -29,7 +29,11 @@ def _parser() -> argparse.ArgumentParser:
     add("--limit", type=int, help="size of a stratified sample (default: all questions)")
     add("--arms", default=",".join(DEFAULT_ARMS), help=f"from {', '.join(ARMS)}")
     add("--use-evidence", action=argparse.BooleanOptionalAction, default=False)
-    add("--model", default="gemma-4-31b-it", help=f"one of {', '.join(MODELS)}")
+    add(
+        "--model",
+        default=Settings.model,
+        help=f"one of {', '.join(MODELS)} (default: %(default)s)",
+    )
     add(
         "--key-env",
         metavar="NAME",

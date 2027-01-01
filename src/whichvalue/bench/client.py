@@ -39,9 +39,7 @@ class Model:
 MODELS = {
     model.name: model
     for model in (
-        Model("gemma-4-31b-it", "gemini", 0.0, 0.0, "2027-01-01", "MINIMAL"),
         Model("gemini-3.5-flash-lite", "gemini", 0.30, 2.50, "2027-01-01", "MINIMAL"),
-        Model("gemma-4-26b-a4b-it", "gemini", 0.0, 0.0, "2027-01-01", "MINIMAL"),
         Model("qwen/qwen3.8-27b", "groq", 0.80, 4.00, "2027-01-01", "none"),
     )
 }

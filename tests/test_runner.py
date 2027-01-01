@@ -261,7 +261,9 @@ def test_dry_run_calls_nothing_and_writes_no_run_folder(root: Path, capsys) -> N
     fake = Fake()
     assert bench(root, fake, "--dry-run") == 0
     assert fake.users == []
-    assert "distinct requests: 3 of 4" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "distinct requests: 3 of 4" in output
+    assert "model: gemini-3.5-flash-lite" in output
     assert [p.name for p in (root.parent / "out").iterdir()] == ["index"]
 
 
@@ -436,14 +438,14 @@ def test_a_cap_stop_says_to_raise_the_cap_before_the_command(root: Path, capsys)
         ),
     ],
 )
-@pytest.mark.parametrize("model", ["gemma-4-31b-it", "qwen/qwen3.8-27b"])
+@pytest.mark.parametrize("model", ["gemini-3.5-flash-lite", "qwen/qwen3.8-27b"])
 def test_a_provider_stop_says_what_to_change(
     root: Path, monkeypatch, capsys, response, advice, model
 ) -> None:
     monkeypatch.setenv("GROQ_API_KEY", "fake-key-123")
     error = _stop_message(root, capsys, "--model", model, status=response)
     assert error.index(advice) < error.index("uv run python -m whichvalue.bench")
-    assert ("--key-env" in error) == model.startswith("gemma")
+    assert ("--key-env" in error) == model.startswith("gemini")
     assert "--max-cost" not in error.split("Then continue with")[0]
 
 

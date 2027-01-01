@@ -66,9 +66,13 @@ uv run python -m whichvalue.bench --arms baseline,whichvalue,baseline_repeat --n
 uv run python -m whichvalue.bench --arms baseline,whichvalue,baseline_repeat --use-evidence
 ```
 
-The default model is `gemma-4-31b-it` on the Gemini API, which reads `GEMINI_API_KEY`. This choice
-is provisional. The fallback is `gemini-3.5-flash-lite`. Both models answer with the request settings
-we send, but the pilot that compares their accuracy has no recorded result yet.
+The default model is `gemini-3.5-flash-lite` on the Gemini API, which reads `GEMINI_API_KEY`. At
+paid-tier prices, our smoke test cost $0.14, and we estimate about $2.70 for each three-arm run. A
+run stops at $10 unless you change `--max-cost`, which always counts paid-tier prices. A free-tier
+key works too. Ours was limited to 15 requests per minute, so a three-arm run would take about 4
+hours, or longer if the key also has a daily limit. The model's weights are closed, so nobody can
+repeat the benchmark on it after Google withdraws it.
+
 `--model qwen/qwen3.8-27b` uses Groq and reads `GROQ_API_KEY`. `--help` lists every flag.
 
 To keep the Gemini key in another variable, name that variable. Give the name, not the key, and

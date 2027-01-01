@@ -15,7 +15,6 @@ from whichvalue.bench.client import (
     get_model,
 )
 
-GEMMA = MODELS["gemma-4-31b-it"]
 FLASH = MODELS["gemini-3.5-flash-lite"]
 QWEN = MODELS["qwen/qwen3.8-27b"]
 
@@ -30,7 +29,7 @@ def gemini_ok(text: str = "```sql\nSELECT 1\n```", **usage) -> httpx.Response:
     )
 
 
-def send(handler, model=GEMMA, count=1, **options):
+def send(handler, model=FLASH, count=1, **options):
     """Send `count` requests and return the client and the replies or exceptions."""
 
     async def run():
@@ -46,7 +45,7 @@ def send(handler, model=GEMMA, count=1, **options):
 
 
 def test_unknown_model_lists_the_known_ones() -> None:
-    with pytest.raises(ValueError, match="gemma-4-31b-it.*qwen/qwen3.8-27b"):
+    with pytest.raises(ValueError, match="gemini-3.5-flash-lite.*qwen/qwen3.8-27b"):
         get_model("gemini-3.8-flash")
 
 
@@ -57,7 +56,7 @@ def test_adapters_send_the_same_text_and_keep_the_key_out_of_the_url() -> None:
         seen.append(request)
         return httpx.Response(200, json={})
 
-    send(handler, GEMMA)
+    send(handler, FLASH)
     send(handler, QWEN)
     gemini, groq = (json.loads(request.content) for request in seen)
 
@@ -170,11 +169,11 @@ DAILY = {
 @pytest.mark.parametrize(
     "model, response",
     [
-        (GEMMA, httpx.Response(429, headers={"retry-after": "900"}, json={})),
+        (FLASH, httpx.Response(429, headers={"retry-after": "900"}, json={})),
         (QWEN, httpx.Response(429, headers={"retry-after": "121"}, json={})),
-        (GEMMA, httpx.Response(429, json=DAILY)),
-        (GEMMA, httpx.Response(402, json={"error": {"status": "RESOURCE_EXHAUSTED"}})),
-        (GEMMA, httpx.Response(400, json={"error": {"status": "INVALID_ARGUMENT"}})),
+        (FLASH, httpx.Response(429, json=DAILY)),
+        (FLASH, httpx.Response(402, json={"error": {"status": "RESOURCE_EXHAUSTED"}})),
+        (FLASH, httpx.Response(400, json={"error": {"status": "INVALID_ARGUMENT"}})),
     ],
 )
 def test_stops_after_one_try(model, response) -> None:

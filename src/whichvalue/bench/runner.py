@@ -64,7 +64,7 @@ PACKAGES = ("whichvalue", "tantivy", "sqlglot", "rapidfuzz", "httpx", "numpy", "
 class Settings:
     data: Path
     out: Path = Path("bench_runs")
-    model: str = "gemma-4-31b-it"
+    model: str = "gemini-3.5-flash-lite"
     arms: tuple[str, ...] = DEFAULT_ARMS
     use_evidence: bool = False
     limit: int | None = None

@@ -8,15 +8,15 @@ Numbers marked "measured" come from `/workspace/papers/bird-research/dev_2024062
 
 | Question | Decision | Deciding evidence |
 |---|---|---|
-| Model | `gemma-4-31b-it` on the Gemini API, thinking off. **Provisional until the pilot in section 5 runs.** | Open weights and no token cost. Accuracy is not measured yet. |
-| Cost of a full three-arm run | $0 on Gemma. About $2.64 on `gemini-3.5-flash-lite`, the fallback. | Measured input tokens, published prices, assumed output length |
+| Model | `gemini-3.5-flash-lite` on the Gemini API, at its lowest thinking level | MK dropped Gemma 4 31B on 2027-01-01 because it was too slow. Flash-Lite finished the smoke run. |
+| Cost of a full three-arm run | About $2.64 without evidence and $2.67 with it | Measured input tokens, published prices, assumed output length |
 | Evidence | **The headline run has none.** A second full run with evidence is published beside it. | Real users do not supply hints. Without evidence, 310 questions have a gold value the question does not state. With it, only 32 have one that appears nowhere in the prompt. |
 | Value subset | 994 value questions, 540 others | The `sqlglot` rule below |
 | Headline statistic | Change in EX without evidence on all 1,534 questions, with the value subset beside it | Both are always reported |
 
 **Two facts MK must know before the full run**
 
-1. **The model is not settled.** Gemma 4 31B and Flash-Lite now answer through the Gemini API, but the pilot in section 5 has no recorded result. It measures accuracy and rate limits and settles the model. Run it before the full run.
+1. **The key is on the free tier, with 15 requests per minute.** One three-arm run then takes at least 3.8 hours. Its daily limit is unknown, because the smoke run did not reach one. A daily limit would stop the run, and the same command continues it after the reset.
 2. **The lift with evidence may be close to zero.** In the 35-question Groq pilot with evidence, the block changed the number of correct answers by 0 for Qwen, 0 for gpt-oss-120b and +2 for gpt-oss-20b. That sample is too small to prove anything, but the headroom table below explains why a large gain is unlikely.
 
 ## 1. Dataset
@@ -216,7 +216,7 @@ The schema comes first so that a provider can cache it across questions on one d
 - Never put the Gemini key in the URL, where it can reach logs and error messages.
 - Both counts under "Output tokens billed" are in `usageMetadata`. A missing count is 0.
 - A 200 reply with no candidate or no text is a finished reply with no SQL. It scores 0, and the report counts these replies per arm.
-- `gemma-4-31b-it` and `gemini-3.5-flash-lite` both accept these Gemini settings. Their first live replies, 38 and 67 on 2027-01-01, all ended with `STOP` and held a SQL code block.
+- `gemini-3.5-flash-lite` accepts these Gemini settings. All 171 replies of its smoke run, on 2027-01-01, ended with `STOP` and held a SQL code block. So did the 38 replies of `gemma-4-31b-it`, before it was dropped.
 
 **SQL extraction.** This code is the definition. It belongs in `bench/evaluate.py`.
 
@@ -259,56 +259,49 @@ So 443 of the 540 non-value questions cannot change at all. The report prints th
 
 ## 5. Model and cost
 
-**Status on 2027-01-01: Gemma 4 31B and Flash-Lite answer, and their accuracy is not measured.** The first key returned HTTP 402, "Your prepayment credits are depleted", for all four Gemini candidates. A second key works, and smoke runs without evidence have started on both models. Accuracy and rate limits are not measured yet. The other two candidates have not answered a question. Token counts and prices are measured.
+**Status on 2027-01-01: Flash-Lite is the model, and its smoke run is complete.** The first key returned HTTP 402, "Your prepayment credits are depleted", for all four Gemini candidates. A second key works. The smoke run on Gemma 4 31B was stopped at 38 of 171 requests. The other two candidates have not answered a question.
+
+The Flash-Lite smoke run used 100 questions, two arms and no evidence, at commit `e72eec1`. It scored 52.00 EX for `baseline` and 54.00 for `whichvalue`, with 4 wins and 2 losses. The 95% interval of the difference is -3.00 to +7.00 (p = 0.69), so it shows no effect either way. All 100 questions were used in design. It checks the pipeline and is not a result.
 
 | Model | Weights | Input | Output | Lowest thinking level | Role |
 |---|---|---|---|---|---|
-| **`gemma-4-31b-it`** | Open | Free | Free | `MINIMAL` (off) | Provisional primary |
-| `gemini-3.5-flash-lite` | Closed | 0.30 | 2.50 | `MINIMAL` | Pilot partner and fallback |
-| `gemma-4-26b-a4b-it` | Open | Free | Free | `MINIMAL` (off) | Not piloted |
+| **`gemini-3.5-flash-lite`** | Closed | 0.30 | 2.50 | `MINIMAL` | Primary |
+| `gemma-4-31b-it` | Open | Free | Free | `MINIMAL` (off) | Dropped, too slow. No longer in the runner |
+| `gemma-4-26b-a4b-it` | Open | Free | Free | `MINIMAL` (off) | Dropped with it, never run |
 | `gemini-3.8-flash` | Closed | 1.50 | 7.50 | `LOW` | Rejected, over the cost cap |
 | `qwen/qwen3.8-27b` on Groq | Open | 0.80 | 4.00 | `none` | Optional second model |
 
-Dollars are per million tokens, standard tier, from [Google's pricing page](https://ai.google.dev/gemini-api/docs/pricing) and Groq's `/openai/v1/models`. Gemini output prices include thinking tokens. `gemini-3.8-flash` doubled in price on 2027-01-01. Gemma 4 has no paid tier, so its limits cannot be assumed to rise with payment.
+Dollars are per million tokens, standard tier, from [Google's pricing page](https://ai.google.dev/gemini-api/docs/pricing) and Groq's `/openai/v1/models`. Gemini output prices include thinking tokens. `gemini-3.8-flash` doubled in price on 2027-01-01.
 
-### Why Gemma is the provisional choice
+### Why Flash-Lite
 
-- Its weights are open, so anyone can rerun the benchmark after the hosted model is gone.
-- It costs nothing per token.
-- Its thinking can be turned off, which keeps replies short.
+- Gemma 4 31B was too slow. Its smoke run saved 38 replies in 17 minutes, with 4 requests in flight. At that pace, a three-arm run takes about 26 hours. MK put this down to HTTP 503 errors. The run folder does not record retries, so it cannot confirm the cause.
 - `gemini-3.8-flash` fails on cost. Its input alone is $10.83 for three arms without evidence, above the $10 cap before any output. Its thinking cannot be turned off either.
+- Flash-Lite fits under the cap, even at 300 tokens per reply.
 
-Accuracy and rate limits could still overturn this.
+The choice has two costs. Flash-Lite has closed weights, so nobody can rerun the benchmark after Google withdraws it. It also has a price per token on the paid tier, while Gemma was free.
 
-### The pilot decides, by a rule fixed in advance
-
-Run the same 35 questions listed in section 7, in both evidence settings and both arms, on `gemma-4-31b-it` and `gemini-3.5-flash-lite`. That is 116 distinct requests per model. Keep Gemma if all three hold:
-
-1. Without evidence, its `baseline` arm has at most 3 fewer correct answers than Flash-Lite's.
-2. At least 34 of 35 `baseline` replies without evidence contain a query.
-3. At the limits seen on the key, one three-arm run finishes within 24 hours.
-
-Otherwise the primary is `gemini-3.5-flash-lite`. **Never choose a model by how much `whichvalue` helps it.** Record the pilot results and the decision here before the full run.
+An earlier version of this spec planned a 35-question pilot to choose between Gemma and Flash-Lite by accuracy. It has no recorded result, and dropping Gemma removed the need for it. The choice rests on speed and not on any EX result. **Never choose a model by how much `whichvalue` helps it.**
 
 ### Cost
 
 Input tokens are from `countTokens` over every prompt. It returned the same totals for `gemma-4-31b-it`, `gemini-3.8-flash` and `gemini-3.5-flash-lite`.
 
-| Run, three arms | Requests | Input tokens | Gemma 31B | Flash-Lite | 3.8 Flash | Qwen on Groq |
-|---|---|---|---|---|---|---|
-| **Without evidence (headline)** | 3,459 | 7,217,002 | **$0** | $2.64 | $12.25 | $6.63 |
-| With evidence | 3,460 | 7,318,259 | **$0** | $2.67 | $12.40 | $6.73 |
-| Smoke, 100 questions, two arms, without evidence | 171 | about 356,000 | $0 | $0.13 | $0.61 | $0.33 |
+| Run, three arms | Requests | Input tokens | Flash-Lite | 3.8 Flash | Qwen on Groq |
+|---|---|---|---|---|---|
+| **Without evidence (headline)** | 3,459 | 7,217,002 | **$2.64** | $12.25 | $6.63 |
+| With evidence | 3,460 | 7,318,259 | **$2.67** | $12.40 | $6.73 |
+| Smoke, 100 questions, two arms, without evidence | 171 | about 356,000 | $0.13 | $0.61 | $0.33 |
 
 The two request counts differ by one. Questions 863 and 875 have the same text, database and empty block, so they share a request without evidence. Their evidence differs. The token total without evidence still counts that prompt twice, an error below 0.1%.
 
-Output is an **assumption** for the Gemini models: 55 tokens per reply, the mean measured on Qwen with thinking off. At 300 tokens, a Flash-Lite run costs $4.76 without evidence and $4.79 with it. It reaches $10 only at about 900 tokens per reply. The Qwen figures use Groq's own token counts, and its smoke figure is with evidence.
+Output is an **assumption** for the Gemini models: 55 tokens per reply, the mean measured on Qwen with thinking off. At 300 tokens, a Flash-Lite run costs $4.76 without evidence and $4.79 with it. It reaches $10 only at about 900 tokens per reply. The smoke run measured 64 tokens per reply and cost $0.1362 at paid-tier prices. At 64 tokens, the full runs cost $2.72 and $2.75. The Qwen figures use Groq's own token counts, and its smoke figure is with evidence.
 
 `--max-cost` defaults to $10 per run folder. Before each request, the runner reserves its worst case under a lock: characters divided by 3 as input tokens, plus the output limit. The measured mean is 3.65 characters per token. It sends the request only if spent plus reserved cost stays under the cap, and replaces the reservation with the real cost when the reply arrives.
 
 ### Wall time
 
-Google does not publish the limits of these models. Its [rate-limit page](https://ai.google.dev/gemini-api/docs/rate-limits) says to read them in AI Studio, and that they apply per project. A 402 reply carries no limit headers. So there is no honest wall time yet. Work it out from the limits once they are known. The largest of these three values is the floor for one three-arm run:
+Google does not publish the limits of these models. Its [rate-limit page](https://ai.google.dev/gemini-api/docs/rate-limits) says to read them in AI Studio, and that they apply per project. The Flash-Lite smoke run hit one limit, `GenerateRequestsPerMinutePerProjectPerModel-FreeTier`, with the value 15. At that rate, one three-arm run takes at least 3.8 hours. The daily and token limits are still unknown. The largest of these three values is the floor for one three-arm run:
 
 | Limit | Floor | To finish in 24 hours | To finish in 1 hour |
 |---|---|---|---|
@@ -411,7 +404,7 @@ uv run python -m whichvalue.bench --arms baseline,whichvalue,baseline_repeat --u
 | `--limit` | None | Stratified sample size |
 | `--arms` | `baseline,whichvalue` | Comma-separated arms |
 | `--use-evidence`, `--no-use-evidence` | Off | Evidence setting |
-| `--model` | `gemma-4-31b-it` | A row of the model table, which fixes its provider, prices and settings |
+| `--model` | `gemini-3.5-flash-lite` | A row of the model table, which fixes its provider, prices and settings |
 | `--key-env` | `WHICHVALUE_GEMINI_KEY_ENV`, then `GEMINI_API_KEY` | Name of the variable that holds the Gemini key, in upper case. Not the key itself. Gemini models only. |
 | `--concurrency` | 8 | Requests in flight |
 | `--max-cost` | 10.0 | Dollar cap for the run |
@@ -464,7 +457,7 @@ After a stop at the cost cap, the same command stops at the cap again, because t
 - Minute-limit 429s do not use up the 8 tries, because a slow key is normal here. Stop if no request succeeds for 10 minutes.
 - Save the `quotaId` and `quotaValue` of each limit that was hit in `config.json`. They are the key's real limits.
 - A request that timed out after it was sent, or got a malformed 200, may be billed. Its worst-case cost goes into `timeouts.jsonl` and counts towards the cap.
-- The Gemini 402 was observed. Its 429 format comes from Google's documented error model and has not been seen on this key.
+- The Gemini 402 was observed. A 429 for the minute limit was also observed, and its `quotaId` and `quotaValue` were read as described. A 429 for a daily limit has not been seen.
 
 **Secrets.** Read only the key of the selected provider from the environment, and use it only in the request header. Never fall back to another key, such as `GOOGLE_API_KEY`. Error messages can contain account details, so save only the HTTP code, the error status and the quota fields above.
 

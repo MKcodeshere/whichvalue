@@ -308,8 +308,8 @@ EX, the difference and the interval are in points from 0 to 100.
 
 **Live tests, in this order.** They need credits on `GEMINI_API_KEY`. If it still returns 402, deliver the rest of W5 and report these as blocked.
 
-1. Run the 35-question pilot of section 5 on both models, with a throwaway script that calls `client.py`. Report the results, the limits that were hit, and which model the rule selects. Do not edit the spec.
-2. Run the smoke test on the selected model:
+1. Dropped on 2027-01-01: the 35-question pilot between Gemma and Flash-Lite. MK chose `gemini-3.5-flash-lite`.
+2. Run the smoke test:
 
 ```bash
 uv run python -m whichvalue.bench --limit 100
@@ -323,5 +323,5 @@ It finishes with a complete report and costs at most $0.50. Do not start the ful
 
 1. Neon reviews the merged code once against both specs.
 2. Read 20 questions where the arms differ in the smoke report. Fix bugs, then freeze the prompts and rules in a commit.
-3. Record the pilot results, the selected model and the measured wall time in section 5 of the benchmark spec. MK then approves two runs with `baseline_repeat`, first without evidence and then with it. Each costs $0 on Gemma, or about $2.70 on Flash-Lite.
+3. Record the smoke results and the measured wall time in section 5 of the benchmark spec. MK then approves two runs with `baseline_repeat`, first without evidence and then with it. Each costs about $2.70.
 4. Publish both tables, with section 9 of the benchmark spec next to them.
