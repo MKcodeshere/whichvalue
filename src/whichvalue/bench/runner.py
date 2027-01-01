@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import subprocess
 from collections import Counter
@@ -54,6 +55,8 @@ PILOT_AND_READ = (
 )
 CHARS_PER_TOKEN = 3.65  # measured mean, for estimates only
 OUTPUT_TOKENS_ASSUMED = 55
+# Upper case only, so that a key pasted in place of a name is rejected and never printed.
+ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 PACKAGES = ("whichvalue", "tantivy", "sqlglot", "rapidfuzz", "httpx", "numpy", "scipy")
 
 
@@ -68,9 +71,17 @@ class Settings:
     concurrency: int = 8
     max_cost: float = 10.0
     allow_other_data: bool = False
+    key_env: str | None = None  # the variable that holds the Gemini key
 
     def __post_init__(self) -> None:
-        get_model(self.model)
+        provider = get_model(self.model).provider
+        if self.key_env is not None:
+            if provider != "gemini":
+                raise ValueError("--key-env names the key of a Gemini model only")
+            if not ENV_NAME.fullmatch(self.key_env):
+                raise ValueError(
+                    "the key variable must be a name in upper case, such as MY_GEMINI_KEY"
+                )
         unknown = [arm for arm in self.arms if arm not in ARMS]
         if unknown or len(set(self.arms)) != len(self.arms):
             raise ValueError(f"--arms takes each of {', '.join(ARMS)} at most once")
@@ -574,10 +585,13 @@ def run(
     _write_config(folder, settings, prepared, limits)
 
     if missing:
-        key_env = ADAPTERS[model.provider].key_env
+        key_env = settings.key_env or ADAPTERS[model.provider].key_env
         key = os.environ.get(key_env)
         if not key:
             raise ValueError(f"set {key_env} to call {model.name}")
+        # A stray newline or accent would end up in an encoding error that quotes the key.
+        if not (key.isascii() and key.isprintable()):
+            raise ValueError(f"{key_env} holds characters that an API key cannot have")
         unanswered = folder / "timeouts.jsonl"
         earlier = sum(row["cost"] for row in _read_rows(unanswered))
 

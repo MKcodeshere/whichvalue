@@ -8,7 +8,7 @@ from pathlib import Path
 
 import httpx
 
-from whichvalue.bench.client import MODELS, Stop
+from whichvalue.bench.client import MODELS, Stop, get_model
 from whichvalue.bench.runner import ARMS, DEFAULT_ARMS, Settings, dry_run, run
 
 DEFAULT_DATA = "/workspace/papers/bird-research/dev_20240627"
@@ -27,6 +27,12 @@ def _parser() -> argparse.ArgumentParser:
     add("--arms", default=",".join(DEFAULT_ARMS), help=f"from {', '.join(ARMS)}")
     add("--use-evidence", action=argparse.BooleanOptionalAction, default=False)
     add("--model", default="gemma-4-31b-it", help=f"one of {', '.join(MODELS)}")
+    add(
+        "--key-env",
+        metavar="NAME",
+        help="environment variable that holds the Gemini key "
+        "(default: $WHICHVALUE_GEMINI_KEY_ENV or GEMINI_API_KEY)",
+    )
     add("--concurrency", type=int, default=8, help="requests in flight (default: 8)")
     add("--max-cost", type=float, default=10.0, help="dollar cap of a run folder (default: 10)")
     add("--out", type=Path, default=Path("bench_runs"), help="output folder")
@@ -41,7 +47,11 @@ def main(
     argv = sys.argv[1:] if argv is None else argv
     args = _parser().parse_args(argv)
     try:
+        key_env = args.key_env
+        if key_env is None and get_model(args.model).provider == "gemini":
+            key_env = os.environ.get("WHICHVALUE_GEMINI_KEY_ENV") or None
         settings = Settings(
+            key_env=key_env,
             data=args.data or Path(os.environ.get("WHICHVALUE_BIRD") or DEFAULT_DATA),
             out=args.out,
             model=args.model,

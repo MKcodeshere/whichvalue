@@ -52,6 +52,16 @@ uv run python -m whichvalue.bench --arms baseline,whichvalue,baseline_repeat --u
 The default model is `gemma-4-31b-it` on the Gemini API, which reads `GEMINI_API_KEY`.
 `--model qwen/qwen3.8-27b` uses Groq and reads `GROQ_API_KEY`. `--help` lists every flag.
 
+To keep the Gemini key in another variable, name that variable. Give the name, not the key, and
+write it in upper case. Either form works, and `--key-env` wins.
+
+```bash
+uv run python -m whichvalue.bench --limit 100 --key-env MY_GEMINI_KEY
+WHICHVALUE_GEMINI_KEY_ENV=MY_GEMINI_KEY uv run python -m whichvalue.bench --limit 100
+```
+
+No other variable is tried when the named one is empty. Switching keys continues the same run.
+
 A run writes `bench_runs/<model>-<hash>/`. If it stops, for example at a daily limit or at
 `--max-cost`, it exits with code 3. Run the same command again to continue. Saved replies are
 not sent again.
