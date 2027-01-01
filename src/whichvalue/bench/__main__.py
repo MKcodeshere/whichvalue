@@ -11,7 +11,6 @@ import httpx
 from whichvalue.bench.client import MODELS, Stop, get_model
 from whichvalue.bench.runner import ARMS, DEFAULT_ARMS, Settings, dry_run, run
 
-DEFAULT_DATA = "/workspace/papers/bird-research/dev_20240627"
 EXIT_USAGE = 2
 EXIT_STOPPED = 3
 
@@ -22,7 +21,11 @@ def _parser() -> argparse.ArgumentParser:
         description="Run BIRD dev with and without the whichvalue context block.",
     )
     add = parser.add_argument
-    add("--data", type=Path, help="BIRD dev folder (default: $WHICHVALUE_BIRD or the local copy)")
+    add(
+        "--data",
+        type=Path,
+        help="folder of the BIRD dev release dev_20240627 (default: $WHICHVALUE_BIRD)",
+    )
     add("--limit", type=int, help="size of a stratified sample (default: all questions)")
     add("--arms", default=",".join(DEFAULT_ARMS), help=f"from {', '.join(ARMS)}")
     add("--use-evidence", action=argparse.BooleanOptionalAction, default=False)
@@ -50,9 +53,15 @@ def main(
         key_env = args.key_env
         if key_env is None and get_model(args.model).provider == "gemini":
             key_env = os.environ.get("WHICHVALUE_GEMINI_KEY_ENV") or None
+        data = args.data or os.environ.get("WHICHVALUE_BIRD")
+        if not data:
+            raise ValueError(
+                "pass --data or set WHICHVALUE_BIRD to the folder of the BIRD dev release "
+                "dev_20240627"
+            )
         settings = Settings(
             key_env=key_env,
-            data=args.data or Path(os.environ.get("WHICHVALUE_BIRD") or DEFAULT_DATA),
+            data=Path(data),
             out=args.out,
             model=args.model,
             arms=tuple(arm.strip() for arm in args.arms.split(",") if arm.strip()),

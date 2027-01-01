@@ -382,3 +382,18 @@ def test_the_non_value_row_says_how_many_of_its_own_prompts_changed(tmp_path: Pa
     assert "| non-value (1 of 2 changed) | 2 |" in held_out
     assert "| changed prompt: non-value | 2 |" in overall
     assert "| changed prompt: non-value | 1 |" in held_out
+
+
+def test_without_a_data_folder_the_error_names_both_ways_to_give_one(monkeypatch, capsys) -> None:
+    monkeypatch.delenv("WHICHVALUE_BIRD", raising=False)
+    assert main(["--dry-run"]) == 2
+    error = capsys.readouterr().err
+    for word in ("--data", "WHICHVALUE_BIRD", "dev_20240627"):
+        assert word in error
+
+
+def test_other_data_is_refused_with_the_release_that_is_needed(root: Path, capsys) -> None:
+    assert main(["--data", str(root), "--out", str(root.parent / "out")]) == 2
+    error = capsys.readouterr().err
+    assert "dev_20240627" in error
+    assert "--allow-other-data" in error
