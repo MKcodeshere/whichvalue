@@ -1,10 +1,13 @@
 import json
 import sqlite3
+import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
 import pytest
 
+from whichvalue.bench import runner
 from whichvalue.bench.__main__ import main
 from whichvalue.bench.client import Reply
 from whichvalue.bench.dataset import Question, question_tag
@@ -16,8 +19,10 @@ from whichvalue.bench.runner import (
     plan,
     prepare,
     render_markdown,
+    run_folder,
     score,
 )
+from whichvalue.prompt import HEADER
 
 WITH_BLOCK = "Which plan is called Basic?"
 WITHOUT_BLOCK = "How many vendors are there?"
@@ -435,3 +440,69 @@ def test_a_provider_stop_says_what_to_change(
     assert error.index(advice) < error.index("uv run python -m whichvalue.bench")
     assert ("--key-env" in error) == model.startswith("gemma")
     assert "--max-cost" not in error.split("Then continue with")[0]
+
+
+@pytest.mark.parametrize(
+    "name, changed",
+    [
+        ("format_links", lambda links: "a new rule" if links else ""),
+        ("schema_text", lambda root, db_id: "a new schema text"),
+    ],
+)
+def test_a_changed_context_gets_a_new_folder(
+    root: Path, tmp_path: Path, monkeypatch, name, changed
+) -> None:
+    settings = Settings(data=root, out=tmp_path / "out", allow_other_data=True)
+    folder = run_folder(settings, prepare(settings))
+    assert run_folder(settings, prepare(settings)) == folder
+    same = replace(
+        settings,
+        arms=("baseline",),
+        concurrency=1,
+        max_cost=1.0,
+        key_env="MY_GEMINI_KEY",
+    )
+    assert run_folder(same, prepare(same)) == folder
+
+    monkeypatch.setattr(runner, name, changed)
+    assert run_folder(settings, prepare(settings)) != folder
+
+
+def test_the_cap_counts_the_replies_of_a_dropped_arm(root: Path) -> None:
+    def costly(number: int, user: str) -> httpx.Response:
+        return httpx.Response(200, json={"usageMetadata": {"candidatesTokenCount": 2000}})
+
+    flags = ["--model", "gemini-3.5-flash-lite", "--concurrency", "1"]
+    first = Fake(costly)
+    assert bench(root, first, *flags, "--arms", "baseline,baseline_repeat") == 0
+    assert len(first.users) == 3  # $0.005 each, one of them for the repeat alone
+
+    # Room for one more request only if the repeat's $0.005 were forgotten.
+    again = Fake(costly)
+    assert bench(root, again, *flags, "--max-cost", "0.018") == 3
+    assert again.users == []
+
+
+def test_the_config_says_whether_the_package_was_edited(
+    root: Path, tmp_path: Path, monkeypatch
+) -> None:
+    repo = tmp_path / "repo"
+    package = repo / "src" / "whichvalue"
+    (package / "bench").mkdir(parents=True)
+    (package / "bench" / "runner.py").write_text("")
+    for command in (["init", "-q"], ["add", "."], ["commit", "-qm", "x"]):
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run(["git", *identity, *command], cwd=repo, check=True)
+    monkeypatch.setattr(runner, "__file__", str(package / "bench" / "runner.py"))
+
+    def config() -> dict:
+        assert bench(root, Fake()) == 0
+        return json.loads((run_dir(root) / "config.json").read_text())
+
+    (repo / "notes.txt").write_text("outside the package")
+    assert config()["git_dirty"] is False
+    assert config()["prompts"]["block_header"] == HEADER
+    (package / "new.py").write_text("")
+    assert config()["git_dirty"] is True
+    monkeypatch.setenv("PATH", "")
+    assert config()["git_dirty"] is None

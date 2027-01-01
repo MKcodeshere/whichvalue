@@ -33,7 +33,7 @@ from whichvalue.bench.dataset import (
 from whichvalue.bench.evaluate import EvalTask, Score, extract_sql, score_all
 from whichvalue.bench.stats import compare
 from whichvalue.index import build_index, open_index
-from whichvalue.prompt import check_literals, format_links
+from whichvalue.prompt import HEADER, check_literals, format_links
 from whichvalue.resolver import Resolver
 from whichvalue.text import normalize
 from whichvalue.types import Lookup
@@ -238,6 +238,7 @@ def dry_run(settings: Settings) -> None:
 def run_folder(settings: Settings, prepared: Prepared) -> Path:
     """Named by what defines the experiment. Arms, concurrency and the cap do not."""
     model = get_model(settings.model)
+    context = [[[i.question.question_id, i.block] for i in prepared.items], prepared.schemas]
     experiment = {
         "provider": model.provider,
         "model": model.name,
@@ -247,6 +248,7 @@ def run_folder(settings: Settings, prepared: Prepared) -> Path:
         "dataset": prepared.dataset_hash,
         "prompts": [SYSTEM, SCHEMA_PART, EVIDENCE_PART, QUESTION_PART],
         "index_snapshots": prepared.snapshots,
+        "context": hashlib.sha256(json.dumps(context, sort_keys=True).encode()).hexdigest(),
     }
     digest = hashlib.sha256(json.dumps(experiment, sort_keys=True).encode()).hexdigest()[:12]
     return settings.out / f"{model.name.replace('/', '_')}-{digest}"
@@ -310,6 +312,21 @@ def _git_commit() -> str:
     return done.stdout.strip()
 
 
+def _git_dirty() -> bool | None:
+    """Whether the package differs from `_git_commit`, or None when git cannot say."""
+    try:
+        done = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=normal", "."],
+            cwd=Path(__file__).parents[1],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return bool(done.stdout.strip())
+
+
 def _write_config(
     folder: Path, settings: Settings, prepared: Prepared, limits: dict[str, str]
 ) -> None:
@@ -328,6 +345,7 @@ def _write_config(
         "concurrency": settings.concurrency,
         "prompts": {
             "system": SYSTEM,
+            "block_header": HEADER,
             "user": [SCHEMA_PART, "{block}", EVIDENCE_PART, QUESTION_PART],
         },
         "dataset_hash": prepared.dataset_hash,
@@ -335,6 +353,7 @@ def _write_config(
         "packages": {name: metadata.version(name) for name in PACKAGES}
         | {"sqlite": sqlite3.sqlite_version},
         "git_commit": _git_commit(),
+        "git_dirty": _git_dirty(),
         "limits_hit": limits,
     }
     path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
