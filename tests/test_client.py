@@ -338,3 +338,19 @@ def test_a_503_high_demand_is_retried_until_it_succeeds() -> None:
     _, (reply,) = send(handler, backoff=0.0001)
     assert reply.text
     assert len(calls) == 2
+
+
+def test_a_200_that_is_not_json_is_charged_once_and_stops() -> None:
+    calls, saved = [], []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, text="<html>gateway</html>")
+
+    client, (result,) = send(handler, FLASH, backoff=0.0001, on_unanswered=saved.append)
+    worst = FLASH.cost(300 / 3, OUTPUT_LIMIT)
+    assert len(calls) == 1
+    assert isinstance(result, Stop)
+    assert "gateway" not in str(result)
+    assert saved == [pytest.approx(worst)]
+    assert client.spent == pytest.approx(worst)

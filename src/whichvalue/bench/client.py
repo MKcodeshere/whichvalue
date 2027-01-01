@@ -258,10 +258,9 @@ class Client:
                         )
                         latency = time.monotonic() - started
                         if response.status_code == 200:
-                            data = response.json()
                             try:
-                                reply = self._adapter.reply(data, latency)
-                            except (TypeError, AttributeError, KeyError, IndexError):
+                                reply = self._adapter.reply(response.json(), latency)
+                            except (ValueError, TypeError, AttributeError, KeyError, IndexError):
                                 self._charge(worst)  # answered, so it may be billed
                                 self._stop("HTTP 200 with a malformed reply")
                             self.spent += self.model.cost(
@@ -269,7 +268,7 @@ class Client:
                             )
                             self._last_success = time.monotonic()
                             return reply
-                    except (httpx.RequestError, ValueError) as exc:  # ValueError: not JSON
+                    except httpx.RequestError as exc:
                         response, problem = None, type(exc).__name__
                         # The request left before the timeout, so the provider may bill it.
                         if isinstance(exc, (httpx.ReadTimeout, httpx.WriteTimeout)):
