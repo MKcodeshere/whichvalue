@@ -170,6 +170,11 @@ def _cut(entries: list[Entry], limit: int) -> Hits:
     return Hits(tuple(entries[:limit]), len(entries) > limit)
 
 
+@pytest.fixture(autouse=True)
+def no_key_variable_from_the_shell(monkeypatch) -> None:
+    monkeypatch.delenv("WHICHVALUE_GEMINI_KEY_ENV", raising=False)
+
+
 @pytest.fixture
 def bird_dir() -> Path:
     path = Path(os.environ.get("WHICHVALUE_BIRD") or BIRD_DEFAULT)
