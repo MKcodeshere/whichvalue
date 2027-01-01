@@ -9,14 +9,14 @@ Numbers marked "measured" come from `/workspace/papers/bird-research/dev_2024062
 | Question | Decision | Deciding evidence |
 |---|---|---|
 | Model | `qwen/qwen3.8-27b` on Groq, `reasoning_effort: "none"` | 27 of 35 correct in the baseline pilot, against 20 of 35 for each gpt-oss model |
-| Cost of a full two-arm run | $4.71, or $5.72 if nothing is reused | Live Groq prices and measured token counts |
+| Cost of a full two-arm run | $4.84, or $5.86 if nothing is reused | Live Groq prices and measured token counts |
 | Evidence | Included by default. A second full run without it is part of the published result. | With evidence, only 32 questions have a gold value the model cannot already read in its prompt. Without it, 310 do. |
-| Value subset | 995 value questions, 539 others | The `sqlglot` rule below |
+| Value subset | 994 value questions, 540 others | The `sqlglot` rule below |
 | Headline statistic | Change in EX on all 1,534 questions, with the value subset beside it | Both are always reported |
 
 **Two facts MK must know before the full run**
 
-1. **The current Groq key cannot finish it in a useful time.** Its response headers show 100 requests per day and 8,000 tokens per minute for each model. The full run needs 2,495 requests, so it would take 25 days. Groq's model page lists 1,000 requests and 250,000 tokens per minute on the Developer plan. Upgrade the key first.
+1. **The current Groq key cannot finish it in a useful time.** Its response headers show 100 requests per day and 8,000 tokens per minute for each model. The full run needs 2,497 requests, so it would take 25 days. Groq's model page lists 1,000 requests and 250,000 tokens per minute on the Developer plan. Upgrade the key first.
 2. **The lift with evidence may be close to zero.** In the 35-question pilot, the block changed the number of correct answers by 0 for Qwen, 0 for gpt-oss-120b and +2 for gpt-oss-20b. That sample is too small to prove anything, but the headroom table below explains why a large gain is unlikely.
 
 ## 1. Dataset
@@ -42,11 +42,11 @@ Measured database sizes:
 | european_football_2 | 570.1 | 7 | 199 | 222,796 | 469,701 | 96,901 | 129 | 68 |
 | financial | 68.0 | 8 | 55 | 1,079,680 | 1,276,648 | 9,959 | 106 | 65 |
 | formula_1 | 21.3 | 13 | 94 | 514,287 | 287,710 | 112,209 | 174 | 108 |
-| student_club | 2.5 | 8 | 48 | 42,511 | 63,793 | 21,810 | 158 | 121 |
+| student_club | 2.5 | 8 | 48 | 42,511 | 63,793 | 21,810 | 158 | 120 |
 | superhero | 0.2 | 10 | 31 | 10,614 | 4,396 | 1,527 | 129 | 96 |
 | thrombosis_prediction | 7.0 | 3 | 64 | 15,952 | 19,356 | 7,987 | 163 | 78 |
 | toxicology | 2.6 | 4 | 11 | 49,813 | 62,916 | 62,916 | 145 | 133 |
-| **Total** | **1,424.1** | **75** | **798** | **3,932,735** | **7,815,056** | **3,419,638** | **1,534** | **995** |
+| **Total** | **1,424.1** | **75** | **798** | **3,932,735** | **7,815,056** | **3,419,638** | **1,534** | **994** |
 
 Distinct values are counted per column and then added up.
 
@@ -56,28 +56,37 @@ A question is a **value question** when its gold SQL compares something with a s
 
 ```python
 import re
+
 import sqlglot
 from sqlglot import exp
 
-DATE_OR_NUMBER = re.compile(r"^(?=.*\d|\s*$)[\d\s\-:/.,%+]*$")
+DATE_OR_NUMBER = re.compile(r"^(?=.*\d|\s*$)[\d\s\-:/.,%+TZ]*$")
 PREDICATES = (exp.EQ, exp.NEQ, exp.In, exp.Like, exp.ILike, exp.Glob)
 WRAPPERS = (exp.Paren, exp.Lower, exp.Upper, exp.Trim, exp.Tuple)
 
 
-def question_tag(sql: str) -> str:
-    literals = [
-        lit
-        for where in sqlglot.parse_one(sql, read="sqlite").find_all(exp.Where)
-        for lit in where.find_all(exp.Literal)
-    ]
-    for lit in literals:
+def where_literals(sql: str) -> list[exp.Literal]:
+    tree = sqlglot.parse_one(sql, read="sqlite")
+    return [lit for where in tree.find_all(exp.Where) for lit in where.find_all(exp.Literal)]
+
+
+def value_literals(sql: str) -> set[str]:
+    found = set()
+    for lit in where_literals(sql):
         if not lit.is_string or DATE_OR_NUMBER.match(lit.this):
             continue
         node = lit.parent
         while isinstance(node, WRAPPERS):
             node = node.parent
         if isinstance(node, PREDICATES):
-            return "value"
+            found.add(lit.this)
+    return found
+
+
+def question_tag(sql: str) -> str:
+    if value_literals(sql):
+        return "value"
+    literals = where_literals(sql)
     if any(lit.is_string for lit in literals):
         return "date_or_format_only"
     return "numeric_only" if literals else "no_where_literal"
@@ -87,22 +96,42 @@ Measured result:
 
 | Tag | Questions | Subset |
 |---|---|---|
-| `value` | **995** | value |
+| `value` | **994** | value |
 | `numeric_only` | 211 | non-value |
 | `no_where_literal` | 188 | non-value |
-| `date_or_format_only` | 140 | non-value |
-| **Total** | **1,534** | 995 value, **539 non-value** |
+| `date_or_format_only` | 141 | non-value |
+| **Total** | **1,534** | 994 value, **540 non-value** |
 
-By difficulty, the value subset has 570 simple, 323 moderate and 102 challenging questions.
+By difficulty, the value subset has 569 simple, 323 moderate and 102 challenging questions.
 
-- **Why not every string?** A looser rule, "any string literal in `WHERE`", gives 1,135 questions. The extra 140 contain only dates such as `'2012-01-01'` or formats such as `'%Y'`. A value index cannot help with those.
+- **Why not every string?** A looser rule, "any string literal in `WHERE`", gives 1,135 questions. The extra 141 contain only dates such as `'2012-01-01'` or formats such as `'%Y'`. A value index cannot help with those.
 - **Why not numbers?** 1,346 questions have a string or numeric literal in `WHERE`. Numbers such as `amount > 1000` are thresholds and not stored names. The `numeric_only` tag is saved for every question, so a reader can regroup them.
+- **`T` and `Z` cover timestamps.** They move one question, 1419, whose only string is `'2020-03-24T12:00:00'`.
 - **The lookahead matters.** Without `(?=.*\d)`, the pattern also matches `+` and `-`, which are stored labels in `toxicology` and `thrombosis_prediction`. That mistake moves 47 questions to the wrong side.
 - **Known leak.** 48 non-value questions compare a string outside `WHERE`, for example in `CASE WHEN label = '+'`. They stay in the non-value subset, and the report states the count.
 
 ### The hard subset
 
-A value question is also **hard** when at least one of its grounded gold literals is missing from the question or is stored in two or more columns. It has **496** questions: 281 with a missing value, 317 with a value in several columns, and some with both. "Grounded" means an `=` or `IN` literal that traces to an indexed column and exists there. 964 of the 995 value questions have one. Hard results are secondary. Ticket W5 computes this subset with the real index, and the count must be within 15 of 496.
+A value question is also **hard** when a gold `WHERE` value is missing from the question, or is stored in two or more columns. Only values that `check_literals` marks `ok` count. This code is the definition. It belongs in `bench/runner.py`, because it needs a built index.
+
+```python
+def is_hard(question: str, gold_sql: str, index: Lookup, resolver: Resolver) -> bool:
+    wanted = value_literals(gold_sql)
+    words = f" {normalize(question)} "
+    for check in check_literals(gold_sql, resolver):
+        if check.verdict != "ok" or check.value not in wanted:
+            continue
+        surface = normalize(check.value)
+        stated = bool(surface) and f" {surface} " in words
+        holders = sum(index.contains(p.ref, check.value) is True for p in index.profiles)
+        if not stated or holders >= 2:
+            return True
+    return False
+```
+
+"Stated" compares normalized whole words, so a difference in case or punctuation still counts as stated. "Stored in" compares the exact stored string and ignores aliases.
+
+The hard subset has **493** questions: 278 with a missing value, 314 with a value in several columns, and some with both. 961 of the 994 value questions have at least one `ok` value. Hard results are secondary.
 
 ### Headroom: what the resolver can add
 
@@ -112,13 +141,13 @@ Of the 1,383 grounded gold literals anywhere in the gold queries (prototype, dis
 |---|---|---|---|
 | Word for word in the question | 835 | 801 | 801 |
 | In the question, different case or punctuation | 152 | 134 | 133 |
-| Only in the evidence | 346 | 146 | 5 |
+| Only in the evidence | 346 | 148 | 7 |
 | In neither | 50 | 2 | 2 |
-| **Total** | **1,383** | **1,083 (78.3%)** | **941 (68.0%)** |
+| **Total** | **1,383** | **1,085 (78.5%)** | **943 (68.2%)** |
 
 With evidence, 1,333 of 1,383 values (96.4%) are already in the prompt in some form. 32 questions have a value in neither place, and the resolver found 2 of those 50 literals. The gain in that setting must come from exact spelling and column choice.
 
-Without evidence, 310 questions have at least one value the question does not state. The resolver recovers 148 of those 396 literals, nearly all through data-dictionary aliases. That is the setting where value linking can show its worth.
+Without evidence, 310 questions have at least one value the question does not state. The resolver recovers 150 of those 396 literals, nearly all through data-dictionary aliases. That is the setting where value linking can show its worth.
 
 ## 3. Evidence
 
@@ -134,9 +163,11 @@ Without evidence, 310 questions have at least one value the question does not st
 |---|---|---|
 | `baseline` | None | Arm A |
 | `whichvalue` | `format_links(resolver.link(question))` | Arm B |
-| `baseline_repeat` | None, sampled again | Noise floor. It shows how much EX moves when nothing changed. |
-| `no_alias` | Arm B with an index built without aliases | Stretch. Value of the aliases. |
-| `substring` | Stored values that appear as whole words in the question, longest first, at most 10, same formatter | Stretch. The cheap alternative. |
+| `baseline_repeat` | None, sampled again only where the `whichvalue` block is not empty | Noise floor. It shows how much EX moves when nothing changed. |
+
+`baseline_repeat` reuses the `baseline` reply wherever the block is empty. It therefore resamples exactly the questions that `whichvalue` resamples, and the two differences can be compared directly.
+
+Two more arms are **out of scope for v0**: `no_alias`, and a cheap `substring` retriever. Add them only if the first result raises the question.
 
 System message:
 
@@ -160,16 +191,43 @@ Question: {question}
 
 The schema comes first so that Groq can cache it across questions on one database. Requests are ordered by database for the same reason.
 
-**Schema text, the same for every arm.** Emit one `CREATE TABLE` per table in name order, from `PRAGMA table_info` and `PRAGMA foreign_key_list`. Each column line is `"name" TYPE, -- {column_description} | {value_description}`, with whitespace collapsed and the value description cut at 300 characters. Drop a description that only repeats the column name.
+**Schema text, the same for every arm.** Emit one `CREATE TABLE` per table in name order, from `PRAGMA table_info` and `PRAGMA foreign_key_list`. Each column line is `"name" TYPE, -- {column_description} | {value_description}`, with whitespace collapsed and nothing cut. Drop a description that only repeats the column name.
 
 **Both arms see the data dictionary.** The aliases in Arm B come from `database_description/*.csv`. If Arm A did not see those descriptions, the benchmark would measure the dictionary and not the resolver. Some of these files contain text headed "commonsense evidence". It ships with the database and not with the question, and both arms see it.
 
+- **Nothing is cut, and both arms read one source.** `schema_text` and `dictionary_aliases` both take their text from `column_descriptions`. An earlier draft cut descriptions at 300 characters for the schema only. 16 columns are longer, and 3 aliases came from the hidden part, including `schools.Virtual = 'P'`. Showing everything adds 2.8% to the baseline's input tokens.
+- **Strip the CSV cells and match column names without regard to case.** 90 `original_column_name` cells have leading or trailing spaces, most of them in `formula_1`.
 - The CSV files mix encodings. 71 of 75 decode as UTF-8 (with an optional BOM) and 4 need cp1252.
-- Some UTF-8 files hold control characters U+0091 to U+0095 in place of quotes and bullets. Replace them **after** CSV parsing. Replacing them before parsing corrupts the `bond_type` row, which costs two aliases.
+- Some UTF-8 files hold control characters in place of quotes and bullets. Map U+0091 and U+0092 to `'`, U+0093 and U+0094 to `"`, and U+0095 to `•`. Do it **after** CSV parsing. Doing it before corrupts the `bond_type` row, which costs two aliases.
 
 **Request settings.** `temperature: 0`, `seed: 0`, `max_completion_tokens: 2048` and `reasoning_effort: "none"`. For gpt-oss models, use `reasoning_effort: "medium"`.
 
-**SQL extraction.** Take the last fenced code block, or the whole reply if there is none. Start at the first `SELECT` or `WITH`, and strip trailing semicolons. A reply with neither scores 0. This also stops a reply from running `ATTACH` or `PRAGMA`.
+**SQL extraction.** This code is the definition. It belongs in `bench/evaluate.py`.
+
+````python
+import re
+
+FENCE = re.compile(r"```[ \t]*(\w*)[ \t]*\n?(.*?)(?:```|\Z)", re.S)
+COMMENTS = re.compile(r"\A(?:\s*(?:--[^\n]*(?:\n|\Z)|/\*.*?\*/))+", re.S)
+QUERY = re.compile(
+    r"^[ \t]*(?:SELECT\b|WITH\s+(?:RECURSIVE\s+)?[\w\"`\[\]]+\s*(?:\([^)]*\)\s*)?AS\b)",
+    re.I | re.M,
+)
+
+
+def extract_sql(reply: str) -> str:
+    """The query in a model reply, or an empty string."""
+    blocks = FENCE.findall(reply)
+    tagged = [body for tag, body in blocks if tag.lower() in ("sql", "sqlite")]
+    text = (tagged or [body for _, body in blocks] or [reply])[-1]
+    text = COMMENTS.sub("", text)
+    start = QUERY.search(text)
+    if start is None:
+        return ""
+    return re.split(r";\s*(?:\n|\Z)", text[start.start():], maxsplit=1)[0].strip()
+````
+
+An empty string scores 0. A query must start a line with `SELECT` or `WITH name AS`, so English words and comments do not match, and a reply cannot run `ATTACH` or `PRAGMA`. All 210 pilot replies give a query.
 
 ### Identical prompts are sent once
 
@@ -179,9 +237,9 @@ Questions whose prompt differs between the arms (prototype):
 
 | All | Value | Non-value | Hard |
 |---|---|---|---|
-| 961 of 1,534 | 864 of 995 | 97 of 539 | 402 of 496 |
+| 963 of 1,534 | 866 of 994 | 97 of 540 | 404 of 493 |
 
-So 442 of the 539 non-value questions cannot change at all. The report prints this table, because it is part of the "does not hurt" result.
+So 443 of the 540 non-value questions cannot change at all. The report prints this table next to every non-value result.
 
 ## 5. Model and cost
 
@@ -201,12 +259,19 @@ Cost for two arms with evidence, from exact prompt lengths for all 1,534 questio
 
 | Run | Model | Requests | Input tokens | Output tokens | Cost | Cost without reuse |
 |---|---|---|---|---|---|---|
-| Smoke, 100 questions | Qwen | 171 | 359,545 | 9,405 | **$0.33** | $0.37 |
-| Full, 1,534 questions | **Qwen** | 2,495 | 5,199,899 | 137,225 | **$4.71** | $5.72 |
-| Full, 1,534 questions | gpt-oss-120b | 2,495 | 5,394,148 | 701,095 | $2.28 | $2.77 |
-| Full, 1,534 questions | gpt-oss-20b | 2,495 | 5,114,887 | 883,230 | $1.19 | $1.45 |
+| Smoke, 100 questions | Qwen | 171 | 366,241 | 9,405 | **$0.33** | $0.38 |
+| Full, 1,534 questions | **Qwen** | 2,497 | 5,358,205 | 137,335 | **$4.84** | $5.86 |
+| Full, 1,534 questions | gpt-oss-120b | 2,497 | 5,558,368 | 701,657 | $2.33 | $2.83 |
+| Full, 1,534 questions | gpt-oss-20b | 2,497 | 5,270,605 | 883,938 | $1.21 | $1.47 |
 
-The second full run, without evidence, costs $4.65 on Qwen. `baseline_repeat` adds about $2.86. The runner stops before a request that could pass `--max-cost`, which defaults to $10 per run.
+With `baseline_repeat`, which adds 963 requests, the published runs on Qwen cost:
+
+| Run | Two arms | `baseline_repeat` | Total |
+|---|---|---|---|
+| With evidence | $4.84 | $1.89 | **$6.73** |
+| Without evidence | $4.77 | $1.86 | **$6.63** |
+
+`--max-cost` defaults to $10 per run folder. Before each request, the runner reserves its worst case under a lock: characters divided by 3 as input tokens, plus `max_completion_tokens` of output. It sends the request only if spent plus reserved cost stays under the cap, and replaces the reservation with the real cost when the reply arrives.
 
 At 250,000 tokens per minute, the token limit alone sets a floor of about 21 minutes for the full run.
 
@@ -216,13 +281,21 @@ The reference is BIRD's [`evaluation.py`](https://github.com/AlibabaResearch/DAM
 
 Our version gives the same score with bounded memory:
 
-1. Open the database with `sqlite3.connect("file:...?mode=ro&immutable=1", uri=True)` and the default text decoding. `card_games` uses WAL mode, so `mode=ro` alone creates `-wal` and `-shm` files in the dataset folder.
-2. Run each gold query once per benchmark run, with a 30-second limit, and share its row set and its time between all arms.
+1. Open the database with `sqlite3.connect("file:...?mode=ro&immutable=1", uri=True)` and the default text decoding. `card_games` uses WAL mode, so `mode=ro` alone creates `-wal` and `-shm` files in the dataset folder. Then run `PRAGMA temp_store = MEMORY`.
+2. Run the gold query once per question, with a 30-second limit.
 3. Stream the predicted rows. Stop with 0 at the first row that is not in the gold set. Otherwise score 1 if the number of distinct rows equals the size of the gold set.
-4. Enforce the time limit with `set_progress_handler`. Score 0 if gold time plus predicted time passes 30 seconds.
-5. Run queries in 4 worker processes, each with `RLIMIT_DATA` set to 2 GiB. A `MemoryError` scores 0.
+4. Enforce the time limit in `set_progress_handler`, which sets a `timed_out` flag before it interrupts. The flag separates `timeout` from a SQL `error`. Score 0 if gold time plus predicted time passes 30 seconds.
+5. Use **2 worker processes, each with `RLIMIT_DATA` set to 1 GiB**. One task is one question: its gold query and the SQL of every arm. Gold rows stay in the worker and are freed with the task, and only small `Score` records go back to the parent.
+6. Inside the worker, turn every `sqlite3.Error` and `MemoryError` into a `Score` with outcome `error`, and replace the worker process after a `MemoryError`. If a worker still dies, start a new pool and retry its question once with each arm alone. An arm that kills the worker again scores 0 with outcome `error`.
 
-Step 3 matters on a machine without swap. A wrong join can return billions of rows, and the official code loads them all. I compared steps 1 and 3 with the official set comparison on 3,053 query pairs, made of each gold query against itself and against the next one in its database. They disagreed on 0.
+These limits matter on a machine without swap. The box had 8,330 MiB available when I measured.
+
+- A wrong join can return billions of rows, and the official code loads them all. Step 3 does not.
+- A sorted cross join of `cards` with the default `temp_store` wrote 7.1 GB to disk in 15 seconds. With `temp_store = MEMORY` it raised `MemoryError` after 1.9 seconds at 1 GiB.
+- Under these settings, all gold queries except 518 and 701 finish, in 49 seconds total with 2 workers.
+
+The evaluator decodes text strictly, as the official one does. The index replaces invalid bytes instead. Keep that difference.
+ I compared streaming with the official set comparison on 3,053 query pairs, made of each gold query against itself and against the next one in its database. They disagreed on 0.
 
 Gold query health (measured):
 
@@ -233,13 +306,15 @@ Each result also stores an outcome: `match`, `mismatch`, `empty`, `error`, `time
 
 ## 7. Statistics
 
-For each arm, and for the pair, report these groups: all, value, non-value, hard, each difficulty and each database.
+For `whichvalue` against `baseline`, and for `baseline_repeat` against `baseline`, report these groups: all, value, non-value, hard, each difficulty and each database. Report all, value and non-value a second time for the **changed-prompt** questions only, where the block is not empty.
 
 - **EX** for both arms, and the difference in points.
 - **95% interval** from 10,000 paired bootstrap resamples with seed 20270101. Resample questions and keep both arms of a question together. Use the 2.5 and 97.5 percentiles.
 - **McNemar's exact test**, two-sided, as `scipy.stats.binomtest(wins, wins + losses)`. The p-value is 1.0 when there are no discordant pairs.
 - **Wins and losses** as counts, with the question ids in `report.json`.
-- **Held-out check.** Repeat the all, value and non-value rows on the 1,419 questions not used in design. That set leaves out the 100 smoke questions and 15 others: pilot questions 1055, 1478 and 1515, and questions 90, 210, 330, 450, 570, 690, 810, 930, 1050, 1170, 1290 and 1410, whose blocks were read while choosing rules.
+- **Held-out check.** Repeat all of those rows on the 1,419 questions not used in design: 921 value and 498 non-value.
+
+Design used 115 questions: the 100 smoke questions, 3 more pilot questions (1055, 1478 and 1515), and 12 whose blocks were read while choosing rules (90, 210, 330, 450, 570, 690, 810, 930, 1050, 1170, 1290 and 1410). The 35 pilot questions were 53, 60, 67, 96, 134, 209, 261, 297, 314, 343, 378, 403, 490, 499, 632, 638, 686, 820, 862, 878, 962, 977, 1055, 1091, 1097, 1169, 1187, 1220, 1264, 1275, 1339, 1348, 1358, 1478 and 1515. The other 32 are in the smoke sample.
 
 The prototype's retrieval recall was also computed on all questions while the rules were being written. No threshold was tuned on it, but the held-out set is not fully unseen.
 
@@ -249,12 +324,16 @@ The prototype's retrieval recall was also computed on all questions while the ru
 |---|---|
 | "whichvalue improves BIRD EX" | The interval for all questions is above 0, with evidence |
 | "whichvalue improves value questions" | The interval for the value subset is above 0. Name the evidence setting. |
-| "It does not hurt other questions" | The lower bound for the non-value subset is at or above -2.0 points |
+| "Across non-value questions, EX falls by less than 2 points" | The lower bound for the non-value subset is above -2.0 points. State in the same sentence that 443 of 540 prompts were identical, and give the result for the 97 that changed. |
 | No significant difference | Publish the table and say so |
+
+**Each condition must hold twice**, on all 1,534 questions and on the 1,419 held-out questions. If only one holds, report both numbers and make no claim.
+
+**Do not write "it does not hurt".** The 443 identical prompts dilute the average. A 2-point fall across 540 questions is an 11-point fall across the 97 that changed. Those 97 are too few for a tight bound of their own: one win and one loss already give an interval of -3.1 to +3.1. So they have no pass mark. Their wins, losses and interval are always published, and a reader can judge.
 
 Smallest true effect with about 80% power, in points:
 
-| Share of pairs that change | All, 1,534 | Value, 995 | Non-value, 539 | Hard, 496 |
+| Share of pairs that change | All, 1,534 | Value, 994 | Non-value, 540 | Hard, 493 |
 |---|---|---|---|---|
 | 5% | 1.6 | 2.0 | 2.7 | 2.8 |
 | 10% | 2.3 | 2.8 | 3.8 | 4.0 |
@@ -267,7 +346,7 @@ These figures assume independent questions. The 11 databases share templates, so
 uv run python -m whichvalue.bench --dry-run                    # counts, tokens and cost, no model calls
 uv run python -m whichvalue.bench --limit 100                  # smoke test
 uv run python -m whichvalue.bench --arms baseline,whichvalue,baseline_repeat   # primary
-uv run python -m whichvalue.bench --no-use-evidence            # second run
+uv run python -m whichvalue.bench --arms baseline,whichvalue,baseline_repeat --no-use-evidence   # second
 ```
 
 | Flag | Default | Meaning |
@@ -283,7 +362,7 @@ uv run python -m whichvalue.bench --no-use-evidence            # second run
 | `--dry-run` | Off | Build every prompt, call nothing |
 | `--allow-other-data` | Off | Skip the `dev.json` hash check |
 
-**Stratified sample.** This code is the definition. With `n = 100` it returns 66 value questions, 39 of them hard, and questions from all 11 databases. The first 16 characters of `sha256(json.dumps(ids))` are `456ffa90dce46706`.
+**Stratified sample.** This code is the definition. With `n = 100` it returns 65 value questions, 38 hard questions, and questions from all 11 databases. The first 16 characters of `sha256(json.dumps(ids))` are `97fb8812410d0f6c`.
 
 ```python
 import hashlib
@@ -309,9 +388,9 @@ def stratified(items: list[tuple[int, str, bool]], n: int, seed: int = 20270101)
 
 **Use of the smoke test.** It checks the pipeline. Its interval is too wide to support a claim. Prompts and rules may change after it, and are frozen before the full run.
 
-**Resume.** The run folder is named after a hash of the configuration, the prompt text and the index snapshots. Replies are appended to disk as they arrive. Running the same command again continues the run and never pays for the same request twice.
+**Resume.** The run folder is named after a hash of what defines the experiment: model, decoding settings, evidence setting, `--limit`, dataset hash, prompt templates and index snapshots. `--arms`, `--concurrency` and `--max-cost` are not in the hash, so a run can gain an arm or a higher cap and keep its replies. Replies are appended to disk as they arrive. Running the same command again continues the run and never pays for the same request twice.
 
-**Rate limits.** Retry status 429 after the `retry-after` header, and 5xx or network errors with backoff, up to 8 tries. If `retry-after` passes 120 seconds, the daily limit is spent. Save, print how to resume, and exit with code 3. An API failure is never scored as a wrong answer. The report refuses to print a result until every question has a reply in every arm.
+**Rate limits.** On status 429, wait for `retry-after`, read as a decimal number of seconds. If the header is missing or unreadable, use exponential backoff from 2 seconds to 60, with jitter. Treat 5xx and network errors the same way, up to 8 tries. If `retry-after` passes 120 seconds, the daily limit is spent. If 8 tries fail, stop in the same way. Save, print how to resume, and exit with code 3. An API failure is never scored as a wrong answer. The report refuses to print a result until every question has a reply in every arm.
 
 **Secrets.** Read `GROQ_API_KEY` from the environment and use it only in the request header. Groq's 429 messages contain the organization id, so save only the status code and the error type.
 
