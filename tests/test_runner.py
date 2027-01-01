@@ -511,3 +511,35 @@ def test_the_config_says_whether_the_package_was_edited(
     assert config()["git_dirty"] is True
     monkeypatch.setenv("PATH", "")
     assert config()["git_dirty"] is None
+
+
+def test_the_report_shows_the_charges_without_a_reply(root: Path) -> None:
+    def time_out_once(number: int, user: str) -> None:
+        if number == 1:
+            raise httpx.ReadTimeout("timed out")
+
+    flags = ["--model", "gemini-3.5-flash-lite", "--concurrency", "1"]
+
+    def check() -> None:
+        folder = run_dir(root)
+        lines = (folder / "timeouts.jsonl").read_text().splitlines()
+        (charge,) = [json.loads(line)["cost"] for line in lines]
+        report = json.loads((folder / "report.json").read_text())
+        assert charge > 0
+        assert report["unanswered_cost_dollars"] == charge
+        assert report["cost_dollars"] == 0  # the scored replies report no tokens
+        assert f"Up to ${charge:.4f} more" in (folder / "report.md").read_text()
+
+    assert bench(root, Fake(time_out_once), *flags) == 0
+    check()
+    again = Fake()
+    assert bench(root, again, *flags) == 0
+    assert again.users == []
+    check()
+
+
+def test_a_report_without_such_charges_does_not_mention_them(root: Path) -> None:
+    assert bench(root, Fake()) == 0
+    report = json.loads((run_dir(root) / "report.json").read_text())
+    assert report["unanswered_cost_dollars"] == 0
+    assert "Up to $" not in (run_dir(root) / "report.md").read_text()

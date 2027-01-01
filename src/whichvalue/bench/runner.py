@@ -446,7 +446,11 @@ def _groups(items: list[Item], changed: set[int]) -> list[tuple[str, set[int]]]:
 
 
 def build_report(
-    settings: Settings, prepared: Prepared, rows: list[dict], replies: dict[str, Reply]
+    settings: Settings,
+    prepared: Prepared,
+    rows: list[dict],
+    replies: dict[str, Reply],
+    unanswered_cost: float = 0.0,
 ) -> dict:
     items = prepared.items
     ex: dict[str, dict[int, int]] = {arm: {} for arm in settings.arms}
@@ -498,6 +502,7 @@ def build_report(
         "value_questions": sum(i.question.is_value for i in items),
         "held_out_questions": len(held_out),
         "cost_dollars": _cost(model, [replies[key] for key in used]),
+        "unanswered_cost_dollars": unanswered_cost,
         "prompts_that_differ": {
             name: {"changed": len(members & changed), "of": len(members)}
             for name, members in _groups(items, changed)[:4]
@@ -520,14 +525,24 @@ def _table(header: list[str], rows: list[list[object]]) -> list[str]:
     return lines + ["| " + " | ".join(map(str, row)) + " |" for row in rows]
 
 
+def _unanswered_cost(path: Path) -> float:
+    return sum(row["cost"] for row in _read_rows(path))
+
+
 def render_markdown(report: dict) -> str:
     evidence = "with" if report["use_evidence"] else "without"
     differ = report["prompts_that_differ"]
+    cost = f"Cost ${report['cost_dollars']:.4f}."
+    if report["unanswered_cost_dollars"] > 0:
+        cost += (
+            f" Up to ${report['unanswered_cost_dollars']:.4f} more for requests that may be "
+            "billed but gave no usable reply."
+        )
     lines = [
         f"# BIRD dev, {report['model']}, {evidence} evidence",
         "",
         f"{report['questions']} questions, {report['value_questions']} value questions, "
-        f"{report['held_out_questions']} held out. Cost ${report['cost_dollars']:.4f}.",
+        f"{report['held_out_questions']} held out. {cost}",
         "Neither arm can query the database. Published BIRD results use evidence, so only a "
         "run with evidence can be set beside them.",
         "",
@@ -596,6 +611,7 @@ def run(
     print(f"run folder: {folder}", flush=True)
 
     path = folder / "responses.jsonl"
+    unanswered = folder / "timeouts.jsonl"
     replies = load_replies(path)
     missing = list(
         {c.request.key: c.request for c in cells if c.request.key not in replies}.values()
@@ -612,8 +628,7 @@ def run(
         # A stray newline or accent would end up in an encoding error that quotes the key.
         if not (key.isascii() and key.isprintable()) or " " in key:
             raise ValueError(f"{key_env} holds characters that an API key cannot have")
-        unanswered = folder / "timeouts.jsonl"
-        earlier = sum(row["cost"] for row in _read_rows(unanswered))
+        earlier = _unanswered_cost(unanswered)
 
         def save_unanswered(cost: float) -> None:
             with unanswered.open("a", encoding="utf-8") as file:
@@ -641,7 +656,7 @@ def run(
     (folder / "results.jsonl").write_text(
         "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
     )
-    report = build_report(settings, prepared, rows, replies)
+    report = build_report(settings, prepared, rows, replies, _unanswered_cost(unanswered))
     (folder / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     (folder / "report.md").write_text(render_markdown(report), encoding="utf-8")
     return folder
