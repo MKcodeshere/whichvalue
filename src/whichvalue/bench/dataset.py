@@ -48,7 +48,10 @@ def load_questions(root: Path, *, allow_other_data: bool = False) -> list[Questi
     data = (root / "dev.json").read_bytes()
     digest = hashlib.sha256(data).hexdigest()[:16]
     if digest != DEV_JSON_SHA256 and not allow_other_data:
-        raise ValueError(f"dev.json hash is {digest}, expected {DEV_JSON_SHA256}")
+        raise ValueError(
+            f"dev.json hash is {digest}, expected {DEV_JSON_SHA256}. The BIRD dev release "
+            "dev_20240627 is needed. --allow-other-data skips this check."
+        )
     return [
         Question(
             question_id=row["question_id"],

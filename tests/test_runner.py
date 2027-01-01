@@ -1,12 +1,28 @@
 import json
 import sqlite3
+import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
 import pytest
 
+from whichvalue.bench import runner
 from whichvalue.bench.__main__ import main
-from whichvalue.bench.runner import Settings, plan, prepare, score
+from whichvalue.bench.client import Reply
+from whichvalue.bench.dataset import Question, question_tag
+from whichvalue.bench.runner import (
+    Item,
+    Prepared,
+    Settings,
+    build_report,
+    plan,
+    prepare,
+    render_markdown,
+    run_folder,
+    score,
+)
+from whichvalue.prompt import HEADER
 
 WITH_BLOCK = "Which plan is called Basic?"
 WITHOUT_BLOCK = "How many vendors are there?"
@@ -51,7 +67,11 @@ class Fake:
         self.transport = httpx.MockTransport(self._handle)
 
     def _handle(self, request: httpx.Request) -> httpx.Response:
-        user = json.loads(request.content)["contents"][0]["parts"][0]["text"]
+        body = json.loads(request.content)
+        gemini = "contents" in body
+        user = (
+            body["contents"][0]["parts"][0]["text"] if gemini else body["messages"][1]["content"]
+        )
         self.users.append(user)
         response = self._respond(len(self.users), user)
         if response is not None:
@@ -172,7 +192,7 @@ def test_a_stop_exits_3_and_the_next_run_sends_the_rest(root: Path, response, ca
     fake = Fake(lambda number, user: response if number == 2 else None)
     assert bench(root, fake, "--concurrency", "1") == 3
     assert len(fake.users) == 2
-    assert "Continue with: uv run python -m whichvalue.bench --data" in capsys.readouterr().err
+    assert "Then continue with: uv run python -m whichvalue.bench --data" in capsys.readouterr().err
     assert not (run_dir(root) / "report.json").exists()
 
     again = Fake()
@@ -241,7 +261,9 @@ def test_dry_run_calls_nothing_and_writes_no_run_folder(root: Path, capsys) -> N
     fake = Fake()
     assert bench(root, fake, "--dry-run") == 0
     assert fake.users == []
-    assert "distinct requests: 3 of 4" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "distinct requests: 3 of 4" in output
+    assert "model: gemini-3.5-flash-lite" in output
     assert [p.name for p in (root.parent / "out").iterdir()] == ["index"]
 
 
@@ -331,7 +353,195 @@ def test_a_key_in_place_of_a_name_is_not_printed(root: Path, name, capsys) -> No
         assert name not in output.out + output.err
 
 
-def test_an_unusable_key_is_not_quoted(root: Path, monkeypatch, capsys) -> None:
-    monkeypatch.setenv("GEMINI_API_KEY", "fake-key-123\n")
-    assert bench(root, Fake()) == 2
-    assert "fake-key" not in capsys.readouterr().err
+@pytest.mark.parametrize("value", ["fake-key-123\n", "fake-key-123 ", "fake key-123", "   "])
+def test_an_unusable_key_is_not_quoted(root: Path, monkeypatch, capsys, value) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", value)
+    fake = Fake()
+    assert bench(root, fake) == 2
+    assert fake.users == []
+    error = capsys.readouterr().err
+    assert "characters that an API key cannot have" in error
+    assert "fake" not in error
+
+
+def test_the_non_value_row_says_how_many_of_its_own_prompts_changed(tmp_path: Path) -> None:
+    def item(qid: int, sql: str, block: str, held_out: bool) -> Item:
+        question = Question(qid, "shop", "q", "", sql, "simple", question_tag(sql))
+        return Item(question, block, False, held_out)
+
+    value = "SELECT 1 FROM plans WHERE name = 'Basic'"
+    other = "SELECT COUNT(*) FROM vendors"
+    items = [
+        item(1, value, "block", True),
+        item(2, other, "block", False),
+        item(3, other, "block", True),
+        item(4, other, "", True),
+    ]
+    settings = Settings(data=tmp_path)
+    rows_ = [
+        {
+            "question_id": i.question.question_id,
+            "arm": arm,
+            "ex": 1,
+            "outcome": "ok",
+            "request_key": "k",
+        }
+        for i in items
+        for arm in settings.arms
+    ]
+    prepared = Prepared(items, {}, {}, {}, "hash")
+    report = build_report(settings, prepared, rows_, {"k": Reply("x", "STOP", 0, 0, 0.0)})
+    markdown = render_markdown(report)
+
+    overall, held_out = markdown.split("## whichvalue against baseline, held out")
+    assert "| non-value (2 of 3 changed) | 3 |" in overall
+    assert "| non-value (1 of 2 changed) | 2 |" in held_out
+    assert "| changed prompt: non-value | 2 |" in overall
+    assert "| changed prompt: non-value | 1 |" in held_out
+
+
+def test_without_a_data_folder_the_error_names_both_ways_to_give_one(monkeypatch, capsys) -> None:
+    monkeypatch.delenv("WHICHVALUE_BIRD", raising=False)
+    assert main(["--dry-run"]) == 2
+    error = capsys.readouterr().err
+    for word in ("--data", "WHICHVALUE_BIRD", "dev_20240627"):
+        assert word in error
+
+
+def test_other_data_is_refused_with_the_release_that_is_needed(root: Path, capsys) -> None:
+    assert main(["--data", str(root), "--out", str(root.parent / "out")]) == 2
+    error = capsys.readouterr().err
+    assert "dev_20240627" in error
+    assert "--allow-other-data" in error
+
+
+def _stop_message(root: Path, capsys, *flags: str, status: httpx.Response | None = None) -> str:
+    fake = Fake(lambda number, user: status)
+    assert bench(root, fake, "--concurrency", "1", *flags) == 3
+    return capsys.readouterr().err
+
+
+def test_a_cap_stop_says_to_raise_the_cap_before_the_command(root: Path, capsys) -> None:
+    error = _stop_message(root, capsys, "--model", "gemini-3.5-flash-lite", "--max-cost", "0.001")
+    assert error.index("raise --max-cost") < error.index("uv run python -m whichvalue.bench")
+    assert "unchanged, it stops at the cap again" in error
+    assert "--key-env" not in error
+
+
+@pytest.mark.parametrize(
+    "response, advice",
+    [
+        (httpx.Response(402, json={}), "add credits or use another key"),
+        (
+            httpx.Response(429, headers={"retry-after": "900"}, json={}),
+            "wait for the daily reset or use another key",
+        ),
+    ],
+)
+@pytest.mark.parametrize("model", ["gemini-3.5-flash-lite", "qwen/qwen3.8-27b"])
+def test_a_provider_stop_says_what_to_change(
+    root: Path, monkeypatch, capsys, response, advice, model
+) -> None:
+    monkeypatch.setenv("GROQ_API_KEY", "fake-key-123")
+    error = _stop_message(root, capsys, "--model", model, status=response)
+    assert error.index(advice) < error.index("uv run python -m whichvalue.bench")
+    assert ("--key-env" in error) == model.startswith("gemini")
+    assert "--max-cost" not in error.split("Then continue with")[0]
+
+
+@pytest.mark.parametrize(
+    "name, changed",
+    [
+        ("format_links", lambda links: "a new rule" if links else ""),
+        ("schema_text", lambda root, db_id: "a new schema text"),
+    ],
+)
+def test_a_changed_context_gets_a_new_folder(
+    root: Path, tmp_path: Path, monkeypatch, name, changed
+) -> None:
+    settings = Settings(data=root, out=tmp_path / "out", allow_other_data=True)
+    folder = run_folder(settings, prepare(settings))
+    assert run_folder(settings, prepare(settings)) == folder
+    same = replace(
+        settings,
+        arms=("baseline",),
+        concurrency=1,
+        max_cost=1.0,
+        key_env="MY_GEMINI_KEY",
+    )
+    assert run_folder(same, prepare(same)) == folder
+
+    monkeypatch.setattr(runner, name, changed)
+    assert run_folder(settings, prepare(settings)) != folder
+
+
+def test_the_cap_counts_the_replies_of_a_dropped_arm(root: Path) -> None:
+    def costly(number: int, user: str) -> httpx.Response:
+        return httpx.Response(200, json={"usageMetadata": {"candidatesTokenCount": 2000}})
+
+    flags = ["--model", "gemini-3.5-flash-lite", "--concurrency", "1"]
+    first = Fake(costly)
+    assert bench(root, first, *flags, "--arms", "baseline,baseline_repeat") == 0
+    assert len(first.users) == 3  # $0.005 each, one of them for the repeat alone
+
+    # Room for one more request only if the repeat's $0.005 were forgotten.
+    again = Fake(costly)
+    assert bench(root, again, *flags, "--max-cost", "0.018") == 3
+    assert again.users == []
+
+
+def test_the_config_says_whether_the_package_was_edited(
+    root: Path, tmp_path: Path, monkeypatch
+) -> None:
+    repo = tmp_path / "repo"
+    package = repo / "src" / "whichvalue"
+    (package / "bench").mkdir(parents=True)
+    (package / "bench" / "runner.py").write_text("")
+    for command in (["init", "-q"], ["add", "."], ["commit", "-qm", "x"]):
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run(["git", *identity, *command], cwd=repo, check=True)
+    monkeypatch.setattr(runner, "__file__", str(package / "bench" / "runner.py"))
+
+    def config() -> dict:
+        assert bench(root, Fake()) == 0
+        return json.loads((run_dir(root) / "config.json").read_text())
+
+    (repo / "notes.txt").write_text("outside the package")
+    assert config()["git_dirty"] is False
+    assert config()["prompts"]["block_header"] == HEADER
+    (package / "new.py").write_text("")
+    assert config()["git_dirty"] is True
+    monkeypatch.setenv("PATH", "")
+    assert config()["git_dirty"] is None
+
+
+def test_the_report_shows_the_charges_without_a_reply(root: Path) -> None:
+    def time_out_once(number: int, user: str) -> None:
+        if number == 1:
+            raise httpx.ReadTimeout("timed out")
+
+    flags = ["--model", "gemini-3.5-flash-lite", "--concurrency", "1"]
+
+    def check() -> None:
+        folder = run_dir(root)
+        lines = (folder / "timeouts.jsonl").read_text().splitlines()
+        (charge,) = [json.loads(line)["cost"] for line in lines]
+        report = json.loads((folder / "report.json").read_text())
+        assert charge > 0
+        assert report["unanswered_cost_dollars"] == charge
+        assert report["cost_dollars"] == 0  # the scored replies report no tokens
+        assert f"Up to ${charge:.4f} more" in (folder / "report.md").read_text()
+
+    assert bench(root, Fake(time_out_once), *flags) == 0
+    check()
+    again = Fake()
+    assert bench(root, again, *flags) == 0
+    assert again.users == []
+    check()
+
+
+def test_a_report_without_such_charges_does_not_mention_them(root: Path) -> None:
+    assert bench(root, Fake()) == 0
+    report = json.loads((run_dir(root) / "report.json").read_text())
+    assert report["unanswered_cost_dollars"] == 0
+    assert "Up to $" not in (run_dir(root) / "report.md").read_text()

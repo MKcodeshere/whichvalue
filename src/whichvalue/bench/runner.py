@@ -33,7 +33,7 @@ from whichvalue.bench.dataset import (
 from whichvalue.bench.evaluate import EvalTask, Score, extract_sql, score_all
 from whichvalue.bench.stats import compare
 from whichvalue.index import build_index, open_index
-from whichvalue.prompt import check_literals, format_links
+from whichvalue.prompt import HEADER, check_literals, format_links
 from whichvalue.resolver import Resolver
 from whichvalue.text import normalize
 from whichvalue.types import Lookup
@@ -64,7 +64,7 @@ PACKAGES = ("whichvalue", "tantivy", "sqlglot", "rapidfuzz", "httpx", "numpy", "
 class Settings:
     data: Path
     out: Path = Path("bench_runs")
-    model: str = "gemma-4-31b-it"
+    model: str = "gemini-3.5-flash-lite"
     arms: tuple[str, ...] = DEFAULT_ARMS
     use_evidence: bool = False
     limit: int | None = None
@@ -238,6 +238,7 @@ def dry_run(settings: Settings) -> None:
 def run_folder(settings: Settings, prepared: Prepared) -> Path:
     """Named by what defines the experiment. Arms, concurrency and the cap do not."""
     model = get_model(settings.model)
+    context = [[[i.question.question_id, i.block] for i in prepared.items], prepared.schemas]
     experiment = {
         "provider": model.provider,
         "model": model.name,
@@ -247,6 +248,7 @@ def run_folder(settings: Settings, prepared: Prepared) -> Path:
         "dataset": prepared.dataset_hash,
         "prompts": [SYSTEM, SCHEMA_PART, EVIDENCE_PART, QUESTION_PART],
         "index_snapshots": prepared.snapshots,
+        "context": hashlib.sha256(json.dumps(context, sort_keys=True).encode()).hexdigest(),
     }
     digest = hashlib.sha256(json.dumps(experiment, sort_keys=True).encode()).hexdigest()[:12]
     return settings.out / f"{model.name.replace('/', '_')}-{digest}"
@@ -310,6 +312,21 @@ def _git_commit() -> str:
     return done.stdout.strip()
 
 
+def _git_dirty() -> bool | None:
+    """Whether the package differs from `_git_commit`, or None when git cannot say."""
+    try:
+        done = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=normal", "."],
+            cwd=Path(__file__).parents[1],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return bool(done.stdout.strip())
+
+
 def _write_config(
     folder: Path, settings: Settings, prepared: Prepared, limits: dict[str, str]
 ) -> None:
@@ -328,6 +345,7 @@ def _write_config(
         "concurrency": settings.concurrency,
         "prompts": {
             "system": SYSTEM,
+            "block_header": HEADER,
             "user": [SCHEMA_PART, "{block}", EVIDENCE_PART, QUESTION_PART],
         },
         "dataset_hash": prepared.dataset_hash,
@@ -335,6 +353,7 @@ def _write_config(
         "packages": {name: metadata.version(name) for name in PACKAGES}
         | {"sqlite": sqlite3.sqlite_version},
         "git_commit": _git_commit(),
+        "git_dirty": _git_dirty(),
         "limits_hit": limits,
     }
     path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
@@ -427,7 +446,11 @@ def _groups(items: list[Item], changed: set[int]) -> list[tuple[str, set[int]]]:
 
 
 def build_report(
-    settings: Settings, prepared: Prepared, rows: list[dict], replies: dict[str, Reply]
+    settings: Settings,
+    prepared: Prepared,
+    rows: list[dict],
+    replies: dict[str, Reply],
+    unanswered_cost: float = 0.0,
 ) -> dict:
     items = prepared.items
     ex: dict[str, dict[int, int]] = {arm: {} for arm in settings.arms}
@@ -453,6 +476,7 @@ def build_report(
                         "split": split,
                         "group": name,
                         **asdict(compare(a, b)),
+                        "changed": len(changed & set(ids)),
                         "win_ids": [i for i, x, y in zip(ids, a, b, strict=True) if y > x],
                         "loss_ids": [i for i, x, y in zip(ids, a, b, strict=True) if x > y],
                     }
@@ -478,6 +502,7 @@ def build_report(
         "value_questions": sum(i.question.is_value for i in items),
         "held_out_questions": len(held_out),
         "cost_dollars": _cost(model, [replies[key] for key in used]),
+        "unanswered_cost_dollars": unanswered_cost,
         "prompts_that_differ": {
             name: {"changed": len(members & changed), "of": len(members)}
             for name, members in _groups(items, changed)[:4]
@@ -500,14 +525,24 @@ def _table(header: list[str], rows: list[list[object]]) -> list[str]:
     return lines + ["| " + " | ".join(map(str, row)) + " |" for row in rows]
 
 
+def _unanswered_cost(path: Path) -> float:
+    return sum(row["cost"] for row in _read_rows(path))
+
+
 def render_markdown(report: dict) -> str:
     evidence = "with" if report["use_evidence"] else "without"
     differ = report["prompts_that_differ"]
+    cost = f"Cost ${report['cost_dollars']:.4f}."
+    if report["unanswered_cost_dollars"] > 0:
+        cost += (
+            f" Up to ${report['unanswered_cost_dollars']:.4f} more for requests that may be "
+            "billed but gave no usable reply."
+        )
     lines = [
         f"# BIRD dev, {report['model']}, {evidence} evidence",
         "",
         f"{report['questions']} questions, {report['value_questions']} value questions, "
-        f"{report['held_out_questions']} held out. Cost ${report['cost_dollars']:.4f}.",
+        f"{report['held_out_questions']} held out. {cost}",
         "Neither arm can query the database. Published BIRD results use evidence, so only a "
         "run with evidence can be set beside them.",
         "",
@@ -540,9 +575,9 @@ def render_markdown(report: dict) -> str:
     sections: dict[tuple[str, str], list[list[object]]] = {}
     for c in report["comparisons"]:
         name = c["group"]
-        if name.endswith("non-value"):
+        if name == "non-value":
             # Identical prompts dilute this group, so say how many could change at all.
-            name += f" ({differ['non-value']['changed']} of {differ['non-value']['of']} changed)"
+            name += f" ({c['changed']} of {c['n']} changed)"
         sections.setdefault((c["arm"], c["split"]), []).append(
             [
                 name,
@@ -576,6 +611,7 @@ def run(
     print(f"run folder: {folder}", flush=True)
 
     path = folder / "responses.jsonl"
+    unanswered = folder / "timeouts.jsonl"
     replies = load_replies(path)
     missing = list(
         {c.request.key: c.request for c in cells if c.request.key not in replies}.values()
@@ -590,10 +626,9 @@ def run(
         if not key:
             raise ValueError(f"set {key_env} to call {model.name}")
         # A stray newline or accent would end up in an encoding error that quotes the key.
-        if not (key.isascii() and key.isprintable()):
+        if not (key.isascii() and key.isprintable()) or " " in key:
             raise ValueError(f"{key_env} holds characters that an API key cannot have")
-        unanswered = folder / "timeouts.jsonl"
-        earlier = sum(row["cost"] for row in _read_rows(unanswered))
+        earlier = _unanswered_cost(unanswered)
 
         def save_unanswered(cost: float) -> None:
             with unanswered.open("a", encoding="utf-8") as file:
@@ -621,7 +656,7 @@ def run(
     (folder / "results.jsonl").write_text(
         "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
     )
-    report = build_report(settings, prepared, rows, replies)
+    report = build_report(settings, prepared, rows, replies, _unanswered_cost(unanswered))
     (folder / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     (folder / "report.md").write_text(render_markdown(report), encoding="utf-8")
     return folder
