@@ -39,8 +39,8 @@ If a worker needs a change in a file it does not own, it stops and reports the c
 - Start with `/pstack:poteto-mode`. Read `CLAUDE.md`, `TEAM.md`, the rulebook, both specs and this file.
 - Finish with `uv run ruff check .` and `uv run pytest`, both with exit code 0.
 - Tests that need BIRD read the folder from `WHICHVALUE_BIRD`, and fall back to the path in `TEAM.md`. They skip when the folder is missing. The `bird_dir` fixture from W1 does this.
-- Unit tests make no network calls. Only W5 calls Groq, and only for the smoke test.
-- Never print, log or save `GROQ_API_KEY`.
+- Unit tests make no network calls. Only W5 calls a model API, and only for the pilot and the smoke test.
+- Never print, log or save `GEMINI_API_KEY` or `GROQ_API_KEY`.
 - Open BIRD databases with `mode=ro&immutable=1`, and call `build_index(..., immutable=True)` on them. Never write inside the dataset folder. After the tests, it must hold no `*.sqlite-wal` or `*.sqlite-shm` file.
 - One commit per ticket. Do not push.
 - Report the command output that proves each acceptance test.
@@ -268,13 +268,13 @@ EX, the difference and the interval are in points from 0 to 100.
 
 ---
 
-## W5. Groq client, runner and integration
+## W5. Model client, runner and integration
 
 **Goal.** One command produces the benchmark, survives interruption, and never spends more than its limit.
 
 **Build** sections 4, 5, 7 and 8 of the benchmark spec.
 
-1. `client.py`: an async `httpx` client with bounded concurrency, retries, token counts and cost. Keep the prices in one table with their date. An unknown model needs explicit prices.
+1. `client.py`: an async `httpx` client with bounded concurrency, retries, token counts and cost. Give it two small adapters, Gemini and Groq, as in the request table of section 4. Keep one model table with a row for each model in section 5 except `gemini-3.8-flash`: provider, prices, their date and the thinking setting. An unknown model is an error that lists the known ones.
 2. `runner.py`: build indexes, prompts and arms, send each distinct request once, score, and write the files of a run folder. Key each request by a hash of its JSON body and its repeat number. `baseline_repeat` uses repeat 1 where the `whichvalue` block is not empty, and 0 elsewhere. Every other arm uses 0. `is_hard` also lives here, copied from section 2.
 3. `__main__.py`: the flags in the spec.
 4. `__init__.py`: export `build_index`, `open_index`, `Resolver`, `format_links`, `check_literals` and the public types.
@@ -285,7 +285,13 @@ EX, the difference and the interval are in points from 0 to 100.
 - When the block is empty, all three arms share one request. When it is not, they make three.
 - A run with two arms, started again with `baseline_repeat` and another `--max-cost` and `--concurrency`, uses the same folder and sends only the new requests.
 - Apart from the block, the messages of both arms are equal as strings.
-- A 429 with `retry-after: 0.5`, or with no such header, is retried. One with `retry-after: 900` ends the run with exit code 3, and a second run sends only the missing requests.
+- For one question, both adapters send the same system and user text. The Gemini request has the key in its header and not in its URL.
+- A Gemini reply with a `thought: true` part gives only the other text, and its thinking tokens are billed.
+- A Gemini reply with no candidates is stored, scores 0 and is not sent again.
+- A 429 with `retry-after: 0.5`, with a Gemini `retryDelay` of `"0.5s"`, or with neither, is retried. During the delay, no other request starts.
+- A 429 with `retry-after: 900`, and a Gemini 429 whose `quotaId` contains `PerDay`, each end the run with exit code 3. A second run sends only the missing requests.
+- A 402 with the status `RESOURCE_EXHAUSTED` ends the run with exit code 3 after one try.
+- With `GEMINI_API_KEY` missing and `GOOGLE_API_KEY` set, a Gemini run fails with a message that names `GEMINI_API_KEY`.
 - After a kill in the middle of a write, a partial last line in `responses.jsonl` is ignored on resume.
 - With 8 requests in flight, each costing its reserved worst case, spending never passes `--max-cost`.
 - A missing reply blocks the report. It is not scored 0.
@@ -293,20 +299,23 @@ EX, the difference and the interval are in points from 0 to 100.
 
 **Integration tests on BIRD, no model calls**
 
-- `--dry-run` reports 1,534 questions, 994 value questions, and between 5.7 and 7.2 million input tokens without reuse.
+- `--dry-run` reports 1,534 questions, 994 value questions, no evidence, and between 5.7 and 7.2 million input tokens without reuse.
 - `link` finds at least 77% of the 1,383 grounded gold literals, with at most 1.1 lines per question.
 - At least 400 of the 540 non-value questions have an empty block.
 - `is_hard` marks 493 questions, within 3.
 - The report has changed-prompt and held-out rows, and the held-out set has 1,419 questions.
 - `check_literals` on all gold SQL returns at most 6 `suspect` results, and they include questions 271, 640 and 1323.
 
-**Live smoke test**
+**Live tests, in this order.** They need credits on `GEMINI_API_KEY`. If it still returns 402, deliver the rest of W5 and report these as blocked.
+
+1. Run the 35-question pilot of section 5 on both models, with a throwaway script that calls `client.py`. Report the results, the limits that were hit, and which model the rule selects. Do not edit the spec.
+2. Run the smoke test on the selected model:
 
 ```bash
 uv run python -m whichvalue.bench --limit 100
 ```
 
-It finishes with a complete report and costs at most $0.50. On the current Groq key, 171 requests pass the limit of 100 per day, so the run stops once and resumes the next day. Do not start the full run. MK or Grok Bot decides that after reading the smoke report.
+It finishes with a complete report and costs at most $0.50. Do not start the full run. MK or Grok Bot decides that after reading the smoke report.
 
 ---
 
@@ -314,5 +323,5 @@ It finishes with a complete report and costs at most $0.50. On the current Groq 
 
 1. Neon reviews the merged code once against both specs.
 2. Read 20 questions where the arms differ in the smoke report. Fix bugs, then freeze the prompts and rules in a commit.
-3. MK upgrades the Groq key and approves two runs with `baseline_repeat`: $6.73 with evidence and $6.63 without.
+3. Record the pilot results, the selected model and the measured wall time in section 5 of the benchmark spec. MK then approves two runs with `baseline_repeat`, first without evidence and then with it. Each costs $0 on Gemma, or about $2.70 on Flash-Lite.
 4. Publish both tables, with section 9 of the benchmark spec next to them.

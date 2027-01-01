@@ -40,7 +40,7 @@ src/whichvalue/
     dataset.py     BIRD loader, tags, sample, schema text, dictionary aliases
     evaluate.py    execution accuracy
     stats.py       bootstrap, McNemar, group table
-    client.py      Groq client, retries, cost
+    client.py      Gemini and Groq client, retries, cost
     runner.py      arms, resume, report
 ```
 

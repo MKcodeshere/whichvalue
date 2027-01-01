@@ -8,16 +8,16 @@ Numbers marked "measured" come from `/workspace/papers/bird-research/dev_2024062
 
 | Question | Decision | Deciding evidence |
 |---|---|---|
-| Model | `qwen/qwen3.8-27b` on Groq, `reasoning_effort: "none"` | 27 of 35 correct in the baseline pilot, against 20 of 35 for each gpt-oss model |
-| Cost of a full two-arm run | $4.84, or $5.86 if nothing is reused | Live Groq prices and measured token counts |
-| Evidence | Included by default. A second full run without it is part of the published result. | With evidence, only 32 questions have a gold value the model cannot already read in its prompt. Without it, 310 do. |
+| Model | `gemma-4-31b-it` on the Gemini API, thinking off. **Provisional until the pilot in section 5 runs.** | Open weights and no token cost. Accuracy is not measured yet. |
+| Cost of a full three-arm run | $0 on Gemma. About $2.64 on `gemini-3.5-flash-lite`, the fallback. | Measured input tokens, published prices, assumed output length |
+| Evidence | **The headline run has none.** A second full run with evidence is published beside it. | Real users do not supply hints. Without evidence, 310 questions have a gold value the question does not state. With it, only 32 have one that appears nowhere in the prompt. |
 | Value subset | 994 value questions, 540 others | The `sqlglot` rule below |
-| Headline statistic | Change in EX on all 1,534 questions, with the value subset beside it | Both are always reported |
+| Headline statistic | Change in EX without evidence on all 1,534 questions, with the value subset beside it | Both are always reported |
 
 **Two facts MK must know before the full run**
 
-1. **The current Groq key cannot finish it in a useful time.** Its response headers show 100 requests per day and 8,000 tokens per minute for each model. The full run needs 2,497 requests, so it would take 25 days. Groq's model page lists 1,000 requests and 250,000 tokens per minute on the Developer plan. Upgrade the key first.
-2. **The lift with evidence may be close to zero.** In the 35-question pilot, the block changed the number of correct answers by 0 for Qwen, 0 for gpt-oss-120b and +2 for gpt-oss-20b. That sample is too small to prove anything, but the headroom table below explains why a large gain is unlikely.
+1. **The Gemini key cannot generate anything today.** Its prepaid credits are used up, and every call returns HTTP 402, even for free Gemma. Add credits, then run the pilot in section 5. It measures accuracy and rate limits and settles the model.
+2. **The lift with evidence may be close to zero.** In the 35-question Groq pilot with evidence, the block changed the number of correct answers by 0 for Qwen, 0 for gpt-oss-120b and +2 for gpt-oss-20b. That sample is too small to prove anything, but the headroom table below explains why a large gain is unlikely.
 
 ## 1. Dataset
 
@@ -151,10 +151,11 @@ Without evidence, 310 questions have at least one value the question does not st
 
 ## 3. Evidence
 
-`--use-evidence` is on by default, and `--no-use-evidence` turns it off.
+`--no-use-evidence` is the default, and `--use-evidence` turns evidence on.
 
-- **With evidence is the primary run.** Official BIRD gives every system the evidence field, so this is the only setting that compares with published results.
-- **Without evidence is the pre-registered second run.** Real users do not write hints such as "'POPLATEK TYDNE' stands for weekly issuance". Publish both runs side by side, whatever they show. Never show the second without the first.
+- **Without evidence is the headline run.** It matches production, where users do not write hints such as "'POPLATEK TYDNE' stands for weekly issuance".
+- **With evidence is the second run.** Official BIRD gives every system the evidence field, so only this run can be set beside published results. Say so wherever the headline appears.
+- **Publish both side by side, whatever they show.** Never show one without the other.
 - **The resolver never reads the evidence or the gold SQL.** It sees only the question and its index. The block is therefore identical in both settings.
 
 ## 4. Arms and prompt
@@ -189,7 +190,7 @@ External knowledge: {evidence}
 Question: {question}
 ```
 
-The schema comes first so that Groq can cache it across questions on one database. Requests are ordered by database for the same reason.
+The schema comes first so that a provider can cache it across questions on one database. Requests are ordered by database for the same reason.
 
 **Schema text, the same for every arm.** Emit one `CREATE TABLE` per table in name order, from `PRAGMA table_info` and `PRAGMA foreign_key_list`. Each column line is `"name" TYPE, -- {column_description} | {value_description}`, with whitespace collapsed and nothing cut. Drop a description that only repeats the column name.
 
@@ -200,7 +201,22 @@ The schema comes first so that Groq can cache it across questions on one databas
 - The CSV files mix encodings. 71 of 75 decode as UTF-8 (with an optional BOM) and 4 need cp1252.
 - Some UTF-8 files hold control characters in place of quotes and bullets. Map U+0091 and U+0092 to `'`, U+0093 and U+0094 to `"`, and U+0095 to `•`. Do it **after** CSV parsing. Doing it before corrupts the `bond_type` row, which costs two aliases.
 
-**Request settings.** `temperature: 0`, `seed: 0`, `max_completion_tokens: 2048` and `reasoning_effort: "none"`. For gpt-oss models, use `reasoning_effort: "medium"`.
+**Request settings.** Every arm uses the same template, the same settings and the same model. Each provider has one adapter that turns the system and user messages into its request.
+
+| | Gemini API (primary) | Groq (optional) |
+|---|---|---|
+| Endpoint | `POST https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent` | `POST https://api.groq.com/openai/v1/chat/completions` |
+| Key | `GEMINI_API_KEY`, in the `x-goog-api-key` header | `GROQ_API_KEY`, in the `Authorization` header |
+| System message | `systemInstruction.parts[0].text` | `messages[0]` |
+| User message | `contents[0].parts[0].text`, role `user` | `messages[1]` |
+| Settings | `generationConfig`: `temperature: 0`, `seed: 0`, `maxOutputTokens: 2048`, `thinkingConfig.thinkingLevel: "MINIMAL"` | `temperature: 0`, `seed: 0`, `max_completion_tokens: 2048`, `reasoning_effort: "none"` |
+| Reply text | Every part of `candidates[0].content.parts` without `thought: true`, joined | `choices[0].message.content` |
+| Output tokens billed | `candidatesTokenCount` plus `thoughtsTokenCount` | `completion_tokens` |
+
+- Never put the Gemini key in the URL, where it can reach logs and error messages.
+- Both counts under "Output tokens billed" are in `usageMetadata`. A missing count is 0.
+- A 200 reply with no candidate or no text is a finished reply with no SQL. It scores 0, and the report counts these replies per arm.
+- The Gemini settings come from Google's documentation. The 402 came back before they could be tested, so the pilot must confirm that both models accept them.
 
 **SQL extraction.** This code is the definition. It belongs in `bench/evaluate.py`.
 
@@ -231,7 +247,7 @@ An empty string scores 0. A query must start a line with `SELECT` or `WITH name 
 
 ### Identical prompts are sent once
 
-When the block is empty, both arms have byte-identical prompts. The runner sends each distinct request once and uses the reply for both arms. Groq does not promise identical output at temperature 0, so a second call would add noise and no information.
+When the block is empty, both arms have byte-identical prompts. The runner sends each distinct request once and uses the reply for both arms. Providers do not promise identical output at temperature 0, so a second call would add noise and no information.
 
 Questions whose prompt differs between the arms (prototype):
 
@@ -243,37 +259,74 @@ So 443 of the 540 non-value questions cannot change at all. The report prints th
 
 ## 5. Model and cost
 
-Prices come from Groq's `/openai/v1/models` response for this key, and the input and output prices match [Groq's model page](https://console.groq.com/docs/models). They rose in December 2026, [according to PricingSaaS](https://pricingsaas.com/news/article/groq-raised-gpt-oss-120b-and-20b-token-prices), so older price lists are wrong. Dollars are per million tokens.
+**Status on 2027-01-01: no Gemini model has answered a question yet.** `GEMINI_API_KEY` is accepted for model details and `countTokens`, but every `generateContent` call returns HTTP 402, "Your prepayment credits are depleted". This holds for all four candidates, including free Gemma. So Gemini accuracy, output length, speed and rate limits are not measured. Token counts and prices are.
 
-| Model | Input | Cached input | Output | Status | Baseline pilot, 35 questions | Mean output tokens |
+| Model | Weights | Input | Output | Lowest thinking level | Role |
+|---|---|---|---|---|---|
+| **`gemma-4-31b-it`** | Open | Free | Free | `MINIMAL` (off) | Provisional primary |
+| `gemini-3.5-flash-lite` | Closed | 0.30 | 2.50 | `MINIMAL` | Pilot partner and fallback |
+| `gemma-4-26b-a4b-it` | Open | Free | Free | `MINIMAL` (off) | Not piloted |
+| `gemini-3.8-flash` | Closed | 1.50 | 7.50 | `LOW` | Rejected, over the cost cap |
+| `qwen/qwen3.8-27b` on Groq | Open | 0.80 | 4.00 | `none` | Optional second model |
+
+Dollars are per million tokens, standard tier, from [Google's pricing page](https://ai.google.dev/gemini-api/docs/pricing) and Groq's `/openai/v1/models`. Gemini output prices include thinking tokens. `gemini-3.8-flash` doubled in price on 2027-01-01. Gemma 4 has no paid tier, so its limits cannot be assumed to rise with payment.
+
+### Why Gemma is the provisional choice
+
+- Its weights are open, so anyone can rerun the benchmark after the hosted model is gone.
+- It costs nothing per token.
+- Its thinking can be turned off, which keeps replies short.
+- `gemini-3.8-flash` fails on cost. Its input alone is $10.83 for three arms without evidence, above the $10 cap before any output. Its thinking cannot be turned off either.
+
+Accuracy and rate limits could still overturn this.
+
+### The pilot decides, by a rule fixed in advance
+
+Run the same 35 questions listed in section 7, in both evidence settings and both arms, on `gemma-4-31b-it` and `gemini-3.5-flash-lite`. That is 116 distinct requests per model. Keep Gemma if all three hold:
+
+1. Without evidence, its `baseline` arm has at most 3 fewer correct answers than Flash-Lite's.
+2. At least 34 of 35 `baseline` replies without evidence contain a query.
+3. At the limits seen on the key, one three-arm run finishes within 24 hours.
+
+Otherwise the primary is `gemini-3.5-flash-lite`. **Never choose a model by how much `whichvalue` helps it.** Record the pilot results and the decision here before the full run.
+
+### Cost
+
+Input tokens are from `countTokens` over every prompt. It returned the same totals for `gemma-4-31b-it`, `gemini-3.8-flash` and `gemini-3.5-flash-lite`.
+
+| Run, three arms | Requests | Input tokens | Gemma 31B | Flash-Lite | 3.8 Flash | Qwen on Groq |
 |---|---|---|---|---|---|---|
-| **`qwen/qwen3.8-27b`** | 0.80 | 0.40 | 4.00 | Preview | **27 correct** | 55 |
-| `openai/gpt-oss-120b` | 0.33 | 0.17 | 0.71 | Production | 20 correct | 266 |
-| `openai/gpt-oss-20b` | 0.17 | 0.09 | 0.36 | Production | 20 correct | 354 |
+| **Without evidence (headline)** | 3,460 | 7,217,002 | **$0** | $2.64 | $12.25 | $6.63 |
+| With evidence | 3,460 | 7,318,259 | **$0** | $2.67 | $12.40 | $6.73 |
+| Smoke, 100 questions, two arms, without evidence | 171 | about 356,000 | $0 | $0.13 | $0.61 | $0.33 |
 
-The pilot used evidence, the prompt above and an earlier version of the block rules. On the same questions, Qwen was right 7 times when gpt-oss-120b was wrong, and never the reverse (exact McNemar p = 0.016). 35 questions cannot rank models in general. They are enough to prefer Qwen here.
+Output is an **assumption** for the Gemini models: 55 tokens per reply, the mean measured on Qwen with thinking off. At 300 tokens, a Flash-Lite run costs $4.76 without evidence and $4.79 with it. It reaches $10 only at about 900 tokens per reply. The Qwen figures use Groq's own token counts, and its smoke figure is with evidence.
 
-**Risk.** Groq calls Qwen a preview model, which it may withdraw at short notice. The weights are open, so another host can rerun the benchmark. If Groq withdraws it, use `--model openai/gpt-oss-120b`.
+`--max-cost` defaults to $10 per run folder. Before each request, the runner reserves its worst case under a lock: characters divided by 3 as input tokens, plus the output limit. The measured mean is 3.65 characters per token. It sends the request only if spent plus reserved cost stays under the cap, and replaces the reservation with the real cost when the reply arrives.
 
-Cost for two arms with evidence, from exact prompt lengths for all 1,534 questions and the pilot's characters per token. These figures assume no cache discount:
+### Wall time
 
-| Run | Model | Requests | Input tokens | Output tokens | Cost | Cost without reuse |
-|---|---|---|---|---|---|---|
-| Smoke, 100 questions | Qwen | 171 | 366,241 | 9,405 | **$0.33** | $0.38 |
-| Full, 1,534 questions | **Qwen** | 2,497 | 5,358,205 | 137,335 | **$4.84** | $5.86 |
-| Full, 1,534 questions | gpt-oss-120b | 2,497 | 5,558,368 | 701,657 | $2.33 | $2.83 |
-| Full, 1,534 questions | gpt-oss-20b | 2,497 | 5,270,605 | 883,938 | $1.21 | $1.47 |
+Google does not publish the limits of these models. Its [rate-limit page](https://ai.google.dev/gemini-api/docs/rate-limits) says to read them in AI Studio, and that they apply per project. A 402 reply carries no limit headers. So there is no honest wall time yet. Work it out from the limits once they are known. The largest of these three values is the floor for one three-arm run:
 
-With `baseline_repeat`, which adds 963 requests, the published runs on Qwen cost:
-
-| Run | Two arms | `baseline_repeat` | Total |
+| Limit | Floor | To finish in 24 hours | To finish in 1 hour |
 |---|---|---|---|
-| With evidence | $4.84 | $1.89 | **$6.73** |
-| Without evidence | $4.77 | $1.86 | **$6.63** |
+| Requests per day | 3,460 / limit, in days | 3,460 | 3,460 |
+| Requests per minute | 3,460 / limit, in minutes | 3 | 58 |
+| Input tokens per minute | 7.3 million / limit, in minutes | 5,100 | 122,000 |
 
-`--max-cost` defaults to $10 per run folder. Before each request, the runner reserves its worst case under a lock: characters divided by 3 as input tokens, plus `max_completion_tokens` of output. It sends the request only if spent plus reserved cost stays under the cap, and replaces the reservation with the real cost when the reply arrives.
+Groq remains too slow on the current key. Its headers show 100 requests per day, which is 35 days for one three-arm run.
 
-At 250,000 tokens per minute, the token limit alone sets a floor of about 21 minutes for the full run.
+### Earlier Groq pilot
+
+These results are **with evidence** and use an earlier version of the block rules. Each model answered the same 35 questions.
+
+| Model | `baseline` correct | Mean output tokens |
+|---|---|---|
+| `qwen/qwen3.8-27b` | 27 | 55 |
+| `openai/gpt-oss-120b` | 20 | 266 |
+| `openai/gpt-oss-20b` | 20 | 354 |
+
+Qwen was right 7 times when gpt-oss-120b was wrong, and never the reverse (exact McNemar p = 0.016). That is why Qwen is the optional Groq model. Groq calls it a preview model, which it may withdraw at short notice.
 
 ## 6. Execution accuracy
 
@@ -322,7 +375,8 @@ The prototype's retrieval recall was also computed on all questions while the ru
 
 | Claim | Condition |
 |---|---|
-| "whichvalue improves BIRD EX" | The interval for all questions is above 0, with evidence |
+| "whichvalue improves EX on BIRD questions without evidence" (headline) | The interval for all questions is above 0 in the run without evidence |
+| "whichvalue improves BIRD EX" | The interval for all questions is above 0 in the run with evidence |
 | "whichvalue improves value questions" | The interval for the value subset is above 0. Name the evidence setting. |
 | "Across non-value questions, EX falls by less than 2 points" | The lower bound for the non-value subset is above -2.0 points. State in the same sentence that 443 of 540 prompts were identical, and give the result for the 97 that changed. |
 | No significant difference | Publish the table and say so |
@@ -345,8 +399,8 @@ These figures assume independent questions. The 11 databases share templates, so
 ```bash
 uv run python -m whichvalue.bench --dry-run                    # counts, tokens and cost, no model calls
 uv run python -m whichvalue.bench --limit 100                  # smoke test
-uv run python -m whichvalue.bench --arms baseline,whichvalue,baseline_repeat   # primary
-uv run python -m whichvalue.bench --arms baseline,whichvalue,baseline_repeat --no-use-evidence   # second
+uv run python -m whichvalue.bench --arms baseline,whichvalue,baseline_repeat --no-use-evidence   # headline
+uv run python -m whichvalue.bench --arms baseline,whichvalue,baseline_repeat --use-evidence      # second
 ```
 
 | Flag | Default | Meaning |
@@ -354,8 +408,8 @@ uv run python -m whichvalue.bench --arms baseline,whichvalue,baseline_repeat --n
 | `--data` | `/workspace/papers/bird-research/dev_20240627` | Dataset folder. `WHICHVALUE_BIRD` overrides it. |
 | `--limit` | None | Stratified sample size |
 | `--arms` | `baseline,whichvalue` | Comma-separated arms |
-| `--use-evidence`, `--no-use-evidence` | On | Evidence setting |
-| `--model` | `qwen/qwen3.8-27b` | Groq model id |
+| `--use-evidence`, `--no-use-evidence` | Off | Evidence setting |
+| `--model` | `gemma-4-31b-it` | A row of the model table, which fixes its provider, prices and settings |
 | `--concurrency` | 8 | Requests in flight |
 | `--max-cost` | 10.0 | Dollar cap for the run |
 | `--out` | `bench_runs` | Output folder, already in `.gitignore` |
@@ -388,17 +442,30 @@ def stratified(items: list[tuple[int, str, bool]], n: int, seed: int = 20270101)
 
 **Use of the smoke test.** It checks the pipeline. Its interval is too wide to support a claim. Prompts and rules may change after it, and are frozen before the full run.
 
-**Resume.** The run folder is named after a hash of what defines the experiment: model, decoding settings, evidence setting, `--limit`, dataset hash, prompt templates and index snapshots. `--arms`, `--concurrency` and `--max-cost` are not in the hash, so a run can gain an arm or a higher cap and keep its replies. Replies are appended to disk as they arrive. Running the same command again continues the run and never pays for the same request twice.
+**Resume.** The run folder is named after a hash of what defines the experiment: provider, model, decoding settings, evidence setting, `--limit`, dataset hash, prompt templates and index snapshots. `--arms`, `--concurrency` and `--max-cost` are not in the hash, so a run can gain an arm or a higher cap and keep its replies. Replies are appended to disk as they arrive. Running the same command again continues the run and never pays for the same request twice.
 
-**Rate limits.** On status 429, wait for `retry-after`, read as a decimal number of seconds. If the header is missing or unreadable, use exponential backoff from 2 seconds to 60, with jitter. Treat 5xx and network errors the same way, up to 8 tries. If `retry-after` passes 120 seconds, the daily limit is spent. If 8 tries fail, stop in the same way. Save, print how to resume, and exit with code 3. An API failure is never scored as a wrong answer. The report refuses to print a result until every question has a reply in every arm.
+**Errors and rate limits.** An API failure is never scored as a wrong answer. The report refuses to print a result until every question has a reply in every arm. "Stop" means save, print how to resume, and exit with code 3.
 
-**Secrets.** Read `GROQ_API_KEY` from the environment and use it only in the request header. Groq's 429 messages contain the organization id, so save only the status code and the error type.
+| Response | Action |
+|---|---|
+| 402 | Stop at once. Gemini sends it with the status `RESOURCE_EXHAUSTED`, which elsewhere means a rate limit, so test the HTTP code first. |
+| 429 for a daily limit | Stop. On Gemini, a `quotaId` in the error details contains `PerDay`. On Groq, `retry-after` is above 120 seconds. |
+| Other 429 | Pause **all** requests for the stated delay, then go on. |
+| 5xx or a network error | Retry that request, up to 8 tries, then stop. |
+| Any other 4xx | Stop. Sending it again cannot help. |
+
+- Read the delay from the `retry-after` header as a decimal number of seconds. Without it, read `retryDelay` in the Gemini error details, such as `"34s"`. Without either, back off from 2 seconds to 60, with jitter.
+- Minute-limit 429s do not use up the 8 tries, because a slow key is normal here. Stop if no request succeeds for 10 minutes.
+- Save the `quotaId` and `quotaValue` of each limit that was hit in `config.json`. They are the key's real limits.
+- The Gemini 402 was observed. Its 429 format comes from Google's documented error model and has not been seen on this key.
+
+**Secrets.** Read only the key of the selected provider from the environment, and use it only in the request header. Never fall back to another key, such as `GOOGLE_API_KEY`. Error messages can contain account details, so save only the HTTP code, the error status and the quota fields above.
 
 ### Files in a run folder
 
 | File | Content |
 |---|---|
-| `config.json` | Model, settings, prompts, dataset hash, index snapshots, package versions, git commit, prices and their date |
+| `config.json` | Provider, model, settings, prompts, dataset hash, index snapshots, package versions, git commit, prices and their date |
 | `responses.jsonl` | One line per request: key, model, reply text, finish reason, token counts, latency |
 | `results.jsonl` | One line per question and arm |
 | `report.json`, `report.md` | All tables in this spec |
@@ -415,4 +482,5 @@ BIRD is CC BY-SA 4.0. These files hold question ids and never the question text 
 - **It has no typos to speak of.** BIRD questions mostly spell values correctly, so the fuzzy search is barely tested.
 - **It has no metrics and no business synonyms,** so column and metric resolution is not tested.
 - **BIRD's gold answers contain errors.** An audit cited in the council's research found errors in 52.8% of BIRD Mini-Dev. Errors add noise to both arms alike.
+- **The headline is not a leaderboard number.** Published BIRD results use evidence. Only the second run can be set beside them.
 - **It covers one model.** A stronger or weaker model may gain more or less.
