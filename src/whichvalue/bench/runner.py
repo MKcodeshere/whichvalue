@@ -610,7 +610,7 @@ def run(
         if not key:
             raise ValueError(f"set {key_env} to call {model.name}")
         # A stray newline or accent would end up in an encoding error that quotes the key.
-        if not (key.isascii() and key.isprintable()):
+        if not (key.isascii() and key.isprintable()) or " " in key:
             raise ValueError(f"{key_env} holds characters that an API key cannot have")
         unanswered = folder / "timeouts.jsonl"
         earlier = sum(row["cost"] for row in _read_rows(unanswered))

@@ -351,10 +351,15 @@ def test_a_key_in_place_of_a_name_is_not_printed(root: Path, name, capsys) -> No
         assert name not in output.out + output.err
 
 
-def test_an_unusable_key_is_not_quoted(root: Path, monkeypatch, capsys) -> None:
-    monkeypatch.setenv("GEMINI_API_KEY", "fake-key-123\n")
-    assert bench(root, Fake()) == 2
-    assert "fake-key" not in capsys.readouterr().err
+@pytest.mark.parametrize("value", ["fake-key-123\n", "fake-key-123 ", "fake key-123", "   "])
+def test_an_unusable_key_is_not_quoted(root: Path, monkeypatch, capsys, value) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", value)
+    fake = Fake()
+    assert bench(root, fake) == 2
+    assert fake.users == []
+    error = capsys.readouterr().err
+    assert "characters that an API key cannot have" in error
+    assert "fake" not in error
 
 
 def test_the_non_value_row_says_how_many_of_its_own_prompts_changed(tmp_path: Path) -> None:
